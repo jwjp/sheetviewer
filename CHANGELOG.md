@@ -2,6 +2,11 @@
 
 **English** | [한국어](CHANGELOG.ko.md)
 
+## 0.1.16 — Sheet search shortcuts
+
+- Send Ctrl+F to Find in sheet instead of the WebView find bar.
+- Use F3 and Shift+F3 to move to the next and previous sheet search results, while keeping Enter and Shift+Enter in the search field.
+
 ## 0.1.15 — Security updates
 
 - Update the in-app updater and network libraries to versions with security fixes.

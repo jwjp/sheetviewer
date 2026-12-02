@@ -1166,8 +1166,21 @@
     }
   });
   document.addEventListener("keydown", (event) => {
-    if (!state.sheet || event.altKey || !(event.ctrlKey || event.metaKey) ||
-        event.key.toLowerCase() !== "a") return;
+    if (!state.sheet || event.altKey) return;
+    if (event.key === "F3" && !event.ctrlKey && !event.metaKey) {
+      event.preventDefault();
+      moveMatch(event.shiftKey ? -1 : 1);
+      return;
+    }
+    if (!(event.ctrlKey || event.metaKey)) return;
+    const key = event.key.toLowerCase();
+    if (key === "f" && !event.shiftKey) {
+      event.preventDefault();
+      elements.search.focus();
+      elements.search.select();
+      return;
+    }
+    if (key !== "a") return;
     if (event.target instanceof Element &&
         event.target.closest("input, textarea, [contenteditable]")) return;
     event.preventDefault();

@@ -2,6 +2,11 @@
 
 **English** | [한국어](CHANGELOG.ko.md)
 
+## 0.1.19 — Column virtualization
+
+- Render only the columns near the viewport, so wide sheets scroll smoothly.
+- Show the first 1,024 columns instead of 200.
+
 ## 0.1.18 — Go to, zoom, links, and notes
 
 - Go to a cell, range, another sheet, or a defined name with Ctrl+G.

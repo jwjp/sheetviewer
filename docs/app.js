@@ -9,7 +9,8 @@
   const MAX_ROW_HEIGHT = 800;
   const ROW_LABEL_WIDTH = 62;
   const MAX_ROWS = 100000;
-  const MAX_COLS = 200;
+  const MAX_COLS = 1024;
+  const COL_OVERSCAN = 2;
   const MAX_FILE_BYTES = 30 * 1024 * 1024;
   // Clipboard data is built synchronously, so very large ranges can freeze the view.
   const MAX_COPY_CELLS = 500000;
@@ -175,6 +176,52 @@
       else high = middle;
     }
     return low;
+  }
+
+  function columnAtContentX(x) {
+    let low = 0;
+    let high = state.colCount;
+    while (low < high) {
+      const middle = Math.floor((low + high) / 2);
+      if (state.columnOffsets[middle + 1] <= x) low = middle + 1;
+      else high = middle;
+    }
+    return low;
+  }
+
+  // Frozen columns stay mounted. The other columns are only mounted near the viewport.
+  function columnWindow() {
+    const viewport = elements.gridViewport;
+    const frozenEnd = state.freeze.colStart + state.freeze.cols;
+    const viewWidth = viewport.clientWidth || 1200;
+    const firstHit = columnAtContentX(viewport.scrollLeft);
+    const lastHit = columnAtContentX(viewport.scrollLeft + viewWidth) + 1;
+    return {
+      frozenEnd,
+      first: Math.max(frozenEnd, firstHit - COL_OVERSCAN),
+      last: Math.min(state.colCount, Math.max(frozenEnd, lastHit + COL_OVERSCAN)),
+    };
+  }
+
+  function appendVisibleColumns(parent, build) {
+    const window = columnWindow();
+    const frozenEdge = state.freeze.cols ? window.frozenEnd - 1 : -1;
+    for (let c = state.freeze.colStart; c < window.frozenEnd; c++) {
+      if (state.columnWidths[c] === 0) continue;
+      parent.append(build(c, true, c === frozenEdge));
+    }
+    const gap = state.columnOffsets[window.first] - state.columnOffsets[window.frozenEnd];
+    if (gap > 0) {
+      const spacer = document.createElement("div");
+      spacer.className = "grid-spacer";
+      spacer.style.width = `${gap}px`;
+      parent.append(spacer);
+    }
+    for (let c = window.first; c < window.last; c++) {
+      if (state.columnWidths[c] === 0) continue;
+      parent.append(build(c, false, false));
+    }
+    return window;
   }
 
   function emptyFreeze() {
@@ -727,18 +774,28 @@
       selectAll();
     });
     header.append(corner);
-    for (let c = 0; c < state.colCount; c++) {
-      if (state.columnWidths[c] === 0) continue;
+    elements.gridInner.append(header);
+  }
+
+  function renderColumnHeader() {
+    const header = elements.gridInner.querySelector(".grid-header");
+    if (!header) return;
+    header.querySelectorAll(".grid-column, .grid-spacer").forEach((node) => node.remove());
+    const bounds = selectionBounds();
+    const wholeColumns = state.selectionScope === "columns" ||
+      state.selectionScope === "all";
+    appendVisibleColumns(header, (c, frozen, edge) => {
       const label = document.createElement("div");
       label.className = "grid-column";
       label.style.width = `${state.columnWidths[c]}px`;
       label.dataset.col = String(c);
-      if (isFrozenCol(c)) {
+      if (frozen) {
         label.classList.add("frozen-col");
         label.style.left = `${state.columnOffsets[c]}px`;
-        if (c === state.freeze.colStart + state.freeze.cols - 1)
-          label.classList.add("frozen-edge");
+        if (edge) label.classList.add("frozen-edge");
       }
+      if (wholeColumns && c >= bounds.firstCol && c <= bounds.lastCol)
+        label.classList.add("selected");
       label.title = `Select column ${columnName(c)}; drag to select more columns`;
       label.append(document.createTextNode(columnName(c)));
       label.addEventListener("pointerdown", (event) => {
@@ -765,9 +822,8 @@
         autoFitColumn(c);
       });
       label.append(handle);
-      header.append(label);
-    }
-    elements.gridInner.append(header);
+      return label;
+    });
   }
 
   function formattingAt(address, r, c, cell) {
@@ -899,31 +955,41 @@
     });
     number.append(handle);
     row.append(number);
-    const frozenEdge = state.freeze.cols ? state.freeze.colStart + state.freeze.cols - 1 : -1;
-    for (let c = 0; c < state.colCount; c++) {
-      if (state.columnWidths[c] === 0) continue;
+    appendVisibleColumns(row, (c, frozen, edge) => {
       const element = createGridCell(r, c, matchSet, bounds);
       if (covered.has(`${r}:${c}`)) element.classList.add("merge-covered");
-      if (isFrozenCol(c)) {
+      if (frozen) {
         element.classList.add("frozen-col");
         element.style.left = `${state.columnOffsets[c]}px`;
-        if (c === frozenEdge) element.classList.add("frozen-edge");
+        if (edge) element.classList.add("frozen-edge");
       }
-      row.append(element);
-    }
+      return element;
+    });
     return row;
   }
 
   function coverMerges(merges, rowStart, rowEnd) {
     const covered = new Set();
+    const columns = columnWindow();
+    const mark = (r, c1, c2) => {
+      for (let c = c1; c <= c2; c++) {
+        if (state.columnWidths[c] === 0) continue;
+        covered.add(`${r}:${c}`);
+      }
+    };
     for (const merge of merges) {
       if (merge.e.r < rowStart || merge.s.r >= rowEnd || merge.s.c >= state.colCount) continue;
+      const end = Math.min(state.colCount - 1, merge.e.c);
       for (let r = Math.max(rowStart, merge.s.r); r <= Math.min(rowEnd - 1, merge.e.r); r++) {
         if (state.rowHeights[r] === 0) continue;
-        for (let c = merge.s.c; c <= Math.min(state.colCount - 1, merge.e.c); c++) {
-          if (state.columnWidths[c] === 0) continue;
-          covered.add(`${r}:${c}`);
+        if (columns.frozenEnd > state.freeze.colStart) {
+          const c1 = Math.max(merge.s.c, state.freeze.colStart);
+          const c2 = Math.min(end, columns.frozenEnd - 1);
+          if (c1 <= c2) mark(r, c1, c2);
         }
+        const c1 = Math.max(merge.s.c, columns.first);
+        const c2 = Math.min(end, columns.last - 1);
+        if (c1 <= c2) mark(r, c1, c2);
       }
     }
     return covered;
@@ -953,6 +1019,7 @@
 
   function renderMergeRange(parent, merges, matchSet, bounds, rowStart, rowEnd, topOrigin, clipRows) {
     const colEnd = state.freeze.colStart + state.freeze.cols;
+    const columns = columnWindow();
     for (const merge of merges) {
       if (merge.e.r < rowStart || merge.s.r >= rowEnd || merge.s.c >= state.colCount) continue;
       const r1 = clipRows ? Math.max(merge.s.r, rowStart) : merge.s.r;
@@ -966,16 +1033,24 @@
         });
       }
       const bodyCol = state.freeze.cols ? Math.max(merge.s.c, colEnd) : merge.s.c;
-      if (bodyCol <= Math.min(merge.e.c, state.colCount - 1))
-        slices.push({ pin: false, c1: bodyCol, c2: Math.min(merge.e.c, state.colCount - 1) });
-      slices.forEach((slice, index) =>
+      const bodyStart = Math.max(bodyCol, columns.first);
+      const bodyEnd = Math.min(merge.e.c, columns.last - 1, state.colCount - 1);
+      if (bodyStart <= bodyEnd)
+        slices.push({ pin: false, c1: bodyStart, c2: bodyEnd });
+      slices.forEach((slice, index) => {
+        const originHere = merge.s.c >= slice.c1 && merge.s.c <= slice.c2;
+        // A frozen slice keeps the value. A body slice keeps it only while the
+        // origin column is mounted, so the text does not jump onto the tail.
         appendMergeSlice(
-          parent, merge, matchSet, bounds, r1, r2, slice.c1, slice.c2, topOrigin, slice.pin, index === 0,
-        ));
+          parent, merge, matchSet, bounds, r1, r2, slice.c1, slice.c2, topOrigin,
+          slice.pin, slice.pin ? index === 0 : originHere,
+        );
+      });
     }
   }
 
   function renderRows() {
+    renderColumnHeader();
     elements.gridInner
       .querySelectorAll(".freeze-strip, .grid-row, .grid-merge")
       .forEach((row) => row.remove());
@@ -1034,6 +1109,12 @@
       content.style.transformOrigin = align === "right" ? "right center" :
         align === "center" ? "center" : "left center";
       content.style.transform = `scaleX(${ratio})`;
+    }
+    // The first paint can run before the viewport has a width.
+    if (!viewport.clientWidth) {
+      requestAnimationFrame(() => {
+        if (state.sheet && elements.gridViewport.clientWidth) scheduleRender();
+      });
     }
   }
 
@@ -1765,6 +1846,9 @@
     positionFreezeStrip();
     positionFrozenMerges();
     scheduleRender();
+  });
+  window.addEventListener("resize", () => {
+    if (state.sheet) scheduleRender();
   });
   elements.gridViewport.addEventListener("wheel", (event) => {
     if (!event.ctrlKey || !state.sheet) return;

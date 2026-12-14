@@ -728,6 +728,10 @@ input:focus-visible,
   user-select: none;
   cursor: pointer;
 }
+.grid-spacer {
+  flex: none;
+  pointer-events: none;
+}
 .grid-cell.frozen-col,
 .grid-column.frozen-col {
   position: sticky;

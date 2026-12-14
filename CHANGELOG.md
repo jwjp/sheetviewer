@@ -2,6 +2,12 @@
 
 **English** | [한국어](CHANGELOG.ko.md)
 
+## 0.1.20 — Hidden rows and columns
+
+- Keep rows and columns marked hidden in the file off the grid.
+- Show them again for the current session without changing the file.
+- Mark the boundary beside a concealed row or column.
+
 ## 0.1.19 — Column virtualization
 
 - Render only the columns near the viewport, so wide sheets scroll smoothly.

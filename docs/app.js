@@ -87,6 +87,11 @@
     freezeBySheet: [],
     baseRowHeights: [],
     baseColumnWidths: [],
+    naturalRowHeights: [],
+    naturalColumnWidths: [],
+    rowHidden: [],
+    colHidden: [],
+    revealHiddenBySheet: [],
     zoom: 1,
   };
   let toastTimer = 0;
@@ -255,6 +260,42 @@
 
   function isFrozenCol(c) {
     return c >= state.freeze.colStart && c < state.freeze.colStart + state.freeze.cols;
+  }
+
+  function revealHidden() {
+    return Boolean(state.revealHiddenBySheet[state.activeIndex]);
+  }
+
+  function hiddenCounts() {
+    let rows = 0;
+    let cols = 0;
+    for (const hidden of state.rowHidden) if (hidden) rows++;
+    for (const hidden of state.colHidden) if (hidden) cols++;
+    return { rows, cols };
+  }
+
+  function applyHiddenBases() {
+    const show = revealHidden();
+    state.baseRowHeights = state.naturalRowHeights.map((height, r) =>
+      !show && state.rowHidden[r] ? 0 : height);
+    state.baseColumnWidths = state.naturalColumnWidths.map((width, c) =>
+      !show && state.colHidden[c] ? 0 : width);
+  }
+
+  // A mark on the visible row or column that borders a concealed one.
+  function concealmentMarks(index, flags) {
+    if (revealHidden() || !flags) return [];
+    const marks = [];
+    if (index > 0 && flags[index - 1]) marks.push("hides-before");
+    if (flags[index + 1]) marks.push("hides-after");
+    return marks;
+  }
+
+  function concealmentMessage(r, c) {
+    if (state.rowHeights[r] !== 0 && state.columnWidths[c] !== 0) return "";
+    if (!revealHidden() && (state.rowHidden[r] || state.colHidden[c]))
+      return "That cell is hidden in the file. Use Show hidden to see it.";
+    return "That cell is hidden by the frozen pane. Unfreeze to see it.";
   }
 
   function frozenRowHeight() {
@@ -518,6 +559,7 @@
       state.conditionalRulesBySheet = cellStyles?.conditionalRules || [];
       state.defaultCellStyle = cellStyles?.defaultStyle || {};
       state.freezeBySheet = window.CellStyles.freezePanes(workbook);
+      state.revealHiddenBySheet = [];
       state.zoom = 1;
       updateZoomControls();
       state.file = file;
@@ -610,7 +652,7 @@
     state.actualCols = maxCol + 1;
     const narrowColumns = (state.sheet["!cols"] || [])
       .slice(0, 100)
-      .filter((col) => col?.wpx > 0 && col.wpx <= 32).length;
+      .filter((col) => col && !col.hidden && col.wpx > 0 && col.wpx <= 32).length;
     const compactGrid = state.filledCellCount >= 20 && narrowColumns >= 12;
     state.compactGrid = compactGrid;
     state.rowHeight = compactGrid ? 26 : ROW_HEIGHT;
@@ -649,8 +691,15 @@
       state.rowHeights[r] = Math.min(MAX_ROW_HEIGHT,
         Math.max(state.rowHeights[r], Math.ceil(lines * size * 1.4 + 12)));
     }
-    state.baseRowHeights = state.rowHeights.slice();
-    state.baseColumnWidths = state.columnWidths.slice();
+    state.rowHidden = Array(state.rowCount).fill(false);
+    state.colHidden = Array(state.colCount).fill(false);
+    for (let r = 0; r < Math.min(state.rowCount, sourceRows.length); r++)
+      if (sourceRows[r]?.hidden) state.rowHidden[r] = true;
+    for (let c = 0; c < Math.min(state.colCount, sourceColumns.length); c++)
+      if (sourceColumns[c]?.hidden) state.colHidden[c] = true;
+    state.naturalRowHeights = state.rowHeights.slice();
+    state.naturalColumnWidths = state.columnWidths.slice();
+    applyHiddenBases();
     applyFreezeLayout(state.freezeBySheet[index]);
     const origin = {
       r: firstVisibleIndex(state.rowHeights),
@@ -665,8 +714,7 @@
     elements.search.value = "";
     elements.searchCount.textContent = "";
     $("sheetName").textContent = name;
-    $("dimensionText").textContent =
-      `${countLabel(state.actualRows, "row")} × ${countLabel(state.actualCols, "column")}`;
+    updateDimensionText();
     $("footerCount").textContent = state.filledCellCount
       ? `${countLabel(state.valueCellCount, "value")} · ${countLabel(state.filledCellCount, "filled cell")}`
       : countLabel(state.valueCellCount, "cell");
@@ -677,6 +725,7 @@
     elements.gridViewport.scrollLeft = 0;
     updateSelectionBar();
     updateFreezeButton();
+    updateHiddenButton();
     renderRows();
     if (state.actualRows > MAX_ROWS || state.actualCols > MAX_COLS) {
       showToast(
@@ -787,6 +836,7 @@
     appendVisibleColumns(header, (c, frozen, edge) => {
       const label = document.createElement("div");
       label.className = "grid-column";
+      for (const name of concealmentMarks(c, state.colHidden)) label.classList.add(name);
       label.style.width = `${state.columnWidths[c]}px`;
       label.dataset.col = String(c);
       if (frozen) {
@@ -843,6 +893,7 @@
     const value = cellText(cell);
     const element = document.createElement("div");
     element.className = "grid-cell";
+    for (const name of concealmentMarks(c, state.colHidden)) element.classList.add(name);
     element.style.width = `${state.columnWidths[c]}px`;
     element.dataset.row = String(r);
     element.dataset.col = String(c);
@@ -921,6 +972,7 @@
   function buildGridRow(r, top, matchSet, bounds, covered) {
     const row = document.createElement("div");
     row.className = "grid-row";
+    for (const name of concealmentMarks(r, state.rowHidden)) row.classList.add(name);
     row.dataset.row = String(r);
     row.style.top = `${top}px`;
     row.style.setProperty("--row-height", `${state.rowHeights[r]}px`);
@@ -1374,8 +1426,8 @@
       scheduleRender();
       elements.gridViewport.focus({ preventScroll: true });
     }
-    if (state.rowHeights[s.r] === 0 || state.columnWidths[s.c] === 0)
-      showToast("That cell is hidden by the frozen pane. Unfreeze to see it.");
+    const concealed = concealmentMessage(s.r, s.c);
+    if (concealed) showToast(concealed);
     return true;
   }
 
@@ -1436,6 +1488,42 @@
     linkButton.title = (typeof cell?.l?.Tooltip === "string" && cell.l.Tooltip) || link;
     $("cellNoteButton").classList.toggle("hidden", commentParts(cell).length === 0);
     updateSelectionStats();
+  }
+
+  function updateDimensionText() {
+    const { rows, cols } = hiddenCounts();
+    const parts = [];
+    if (rows) parts.push(countLabel(rows, "hidden row"));
+    if (cols) parts.push(countLabel(cols, "hidden column"));
+    const suffix = parts.length ? ` · ${parts.join(", ")}` : "";
+    $("dimensionText").textContent =
+      `${countLabel(state.actualRows, "row")} × ${countLabel(state.actualCols, "column")}${suffix}`;
+  }
+
+  function updateHiddenButton() {
+    const button = $("hiddenButton");
+    const { rows, cols } = hiddenCounts();
+    const shown = revealHidden();
+    button.classList.toggle("hidden", rows + cols === 0);
+    button.textContent = shown ? "Hide again" : "Show hidden";
+    button.title = shown
+      ? "Conceal rows and columns that are hidden in the file"
+      : "Show rows and columns hidden in the file. This does not change the file.";
+    button.setAttribute("aria-pressed", String(shown));
+  }
+
+  function toggleRevealHidden() {
+    const { rows, cols } = hiddenCounts();
+    if (!state.sheet || rows + cols === 0) return;
+    state.revealHiddenBySheet[state.activeIndex] = !revealHidden();
+    applyHiddenBases();
+    applyFreezeLayout(state.freeze);
+    renderGridStructure();
+    renderRows();
+    updateHiddenButton();
+    updateDimensionText();
+    scrollCellIntoView(state.selected.r, state.selected.c);
+    elements.gridViewport.focus({ preventScroll: true });
   }
 
   function updateFreezeButton() {
@@ -1572,6 +1660,7 @@
 
   function applyColumnWidth(c, width) {
     const base = unzoomSize(width, MIN_COL_WIDTH, MAX_COL_WIDTH);
+    if (state.naturalColumnWidths.length > c) state.naturalColumnWidths[c] = base;
     state.baseColumnWidths[c] = base;
     state.columnWidths[c] = zoomSize(base);
     rebuildColumnOffsets();
@@ -1631,6 +1720,7 @@
     const change = next - state.rowHeights[r];
     if (!change) return;
     state.rowHeights[r] = next;
+    if (state.naturalRowHeights.length > r) state.naturalRowHeights[r] = base;
     state.baseRowHeights[r] = base;
     for (let i = r + 1; i < state.rowOffsets.length; i++)
       state.rowOffsets[i] += change;
@@ -1822,6 +1912,8 @@
     const target = state.matches[state.matchIndex];
     elements.searchCount.textContent = `${state.matchIndex + 1}/${state.matches.length}`;
     selectCell(target.r, target.c);
+    const concealed = concealmentMessage(target.r, target.c);
+    if (concealed) showToast(concealed);
   }
 
   function openPicker() {
@@ -2020,6 +2112,7 @@
   $("searchPrev").addEventListener("click", () => moveMatch(-1));
   $("searchNext").addEventListener("click", () => moveMatch(1));
   $("freezeButton").addEventListener("click", toggleFreeze);
+  $("hiddenButton").addEventListener("click", toggleRevealHidden);
   $("gotoButton").addEventListener("click", openGoto);
   $("gotoCancel").addEventListener("click", () => $("gotoDialog").close());
   $("gotoForm").addEventListener("submit", (event) => {

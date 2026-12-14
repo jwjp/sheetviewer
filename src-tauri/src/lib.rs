@@ -96,6 +96,43 @@ async fn prepare_update(app: tauri::AppHandle) -> Result<Option<String>, String>
     Ok(Some(version))
 }
 
+fn export_name(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|ch| {
+            if "<>:\"/\\|?*".contains(ch) || ch.is_control() {
+                '_'
+            } else {
+                ch
+            }
+        })
+        .take(120)
+        .collect();
+    if cleaned.trim_matches('_').is_empty() {
+        "sheet.csv".to_string()
+    } else {
+        cleaned
+    }
+}
+
+#[tauri::command]
+fn save_text_file(default_name: String, contents: String) -> Result<bool, String> {
+    if contents.len() > 32 * 1024 * 1024 {
+        return Err("The export is too large to save".into());
+    }
+    let name = export_name(&default_name);
+    let Some(path) = rfd::FileDialog::new()
+        .set_title("Export displayed values")
+        .set_file_name(name)
+        .add_filter("CSV", &["csv"])
+        .save_file()
+    else {
+        return Ok(false);
+    };
+    std::fs::write(path, contents.as_bytes()).map_err(|error| error.to_string())?;
+    Ok(true)
+}
+
 #[tauri::command]
 fn install_update(state: State<'_, ReadyUpdate>) -> Result<(), String> {
     let mut ready = state.0.lock().map_err(|error| error.to_string())?;
@@ -120,7 +157,8 @@ pub fn run() {
             read_startup_file,
             prepare_update,
             install_update,
-            open_link
+            open_link,
+            save_text_file
         ])
         .run(tauri::generate_context!())
         .expect("failed to run Sheetview");

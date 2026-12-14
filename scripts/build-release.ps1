@@ -16,6 +16,8 @@ if ($package.version -ne $version -or $cargoManifest -notmatch "(?m)^version = `
 }
 $oldSigningKey = $env:TAURI_SIGNING_PRIVATE_KEY
 $oldSigningPassword = $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+$authenticodeThumbprint = $null
+$authenticodeConfig = Join-Path $repoRoot 'src-tauri\tauri.signing.conf.json'
 try {
     if ($UseEnvironmentKey) {
         if ([string]::IsNullOrWhiteSpace($oldSigningKey)) {
@@ -50,9 +52,51 @@ try {
     if ($null -eq $oldSigningPassword) {
         $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = ''
     }
+    $hasCertificate = -not [string]::IsNullOrWhiteSpace($env:WINDOWS_CERTIFICATE)
+    $hasCertificatePassword = -not [string]::IsNullOrWhiteSpace($env:WINDOWS_CERTIFICATE_PASSWORD)
+    if ($hasCertificate -xor $hasCertificatePassword) {
+        throw 'Set both WINDOWS_CERTIFICATE and WINDOWS_CERTIFICATE_PASSWORD to sign the installer.'
+    }
+    if ($hasCertificate) {
+        $pfxPath = Join-Path ([System.IO.Path]::GetTempPath()) ("sheetview-" + [guid]::NewGuid().ToString('n') + '.pfx')
+        try {
+            [System.IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE.Trim()))
+            $securePassword = ConvertTo-SecureString -String $env:WINDOWS_CERTIFICATE_PASSWORD -Force -AsPlainText
+            $imported = @(Import-PfxCertificate -FilePath $pfxPath -CertStoreLocation Cert:\CurrentUser\My -Password $securePassword)
+        } finally {
+            if (Test-Path -LiteralPath $pfxPath) {
+                Remove-Item -LiteralPath $pfxPath -Force
+            }
+        }
+        $signingCert = $imported | Where-Object { $_.HasPrivateKey } | Select-Object -First 1
+        if (-not $signingCert) {
+            throw 'The Windows certificate does not include a private key.'
+        }
+        $authenticodeThumbprint = $signingCert.Thumbprint
+        $overlay = @"
+{
+  "bundle": {
+    "windows": {
+      "certificateThumbprint": "$authenticodeThumbprint",
+      "digestAlgorithm": "sha256",
+      "timestampUrl": "http://timestamp.digicert.com"
+    }
+  }
+}
+"@
+        $utf8 = New-Object System.Text.UTF8Encoding($false)
+        [System.IO.File]::WriteAllText($authenticodeConfig, $overlay.Trim() + "`n", $utf8)
+        Write-Host 'The installer will be Authenticode-signed with the provided certificate.'
+    } else {
+        Write-Host 'WINDOWS_CERTIFICATE is not set. The installer will be unsigned.'
+    }
     Push-Location $repoRoot
     try {
-        & npm run desktop:build:release
+        if ($authenticodeThumbprint) {
+            & npm run desktop:build:release -- --config $authenticodeConfig
+        } else {
+            & npm run desktop:build:release
+        }
         if ($LASTEXITCODE -ne 0) {
             throw 'Tauri build failed.'
         }
@@ -62,6 +106,15 @@ try {
 } finally {
     $env:TAURI_SIGNING_PRIVATE_KEY = $oldSigningKey
     $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = $oldSigningPassword
+    if ($authenticodeThumbprint) {
+        $installed = "Cert:\CurrentUser\My\$authenticodeThumbprint"
+        if (Test-Path -LiteralPath $installed) {
+            Remove-Item -LiteralPath $installed -Force
+        }
+    }
+    if (Test-Path -LiteralPath $authenticodeConfig) {
+        Remove-Item -LiteralPath $authenticodeConfig -Force
+    }
 }
 
 $bundleDirectory = Join-Path $repoRoot 'src-tauri\target\release\bundle\nsis'

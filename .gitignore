@@ -4,6 +4,7 @@
 Thumbs.db
 node_modules/
 src-tauri/target/
+src-tauri/tauri.signing.conf.json
 src-tauri/gen/
 .release/
 *.key

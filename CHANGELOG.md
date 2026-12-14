@@ -2,6 +2,16 @@
 
 **English** | [한국어](CHANGELOG.ko.md)
 
+## 0.1.29 — Clearer sheets
+
+- Keep column formatting past column 200, and apply conditional formatting formulas the viewer can read.
+- Show XLSX and XLSM pictures, drawing text, and chart preview images on the grid as well as in the object list.
+- Parse workbooks off the UI thread when the browser allows it, index sheet text for search, and reuse visible rows while scrolling.
+- Add match case, whole cell, and current-sheet find options. Keep a sheet's truncation notice on screen.
+- Mark hidden and very hidden sheets, and show the selected cell's data-validation rule.
+- Export the displayed values of the current sheet as CSV, and print the current view.
+- Sign the Windows installer when `WINDOWS_CERTIFICATE` and `WINDOWS_CERTIFICATE_PASSWORD` are configured. Unsigned builds stay available.
+
 ## 0.1.28 — Pivot notice
 
 - Say when the current sheet has a pivot table, including its name, range, and source.

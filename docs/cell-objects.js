@@ -6,7 +6,9 @@
   const PKG_REL = "http://schemas.openxmlformats.org/package/2006/relationships";
   const XDR = "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing";
   const DRAWING = "http://schemas.openxmlformats.org/drawingml/2006/main";
+  const CHART = "http://schemas.openxmlformats.org/drawingml/2006/chart";
   const decoder = new TextDecoder("utf-8");
+  const IMAGE_TYPES = new Set(["png", "jpg", "jpeg", "gif", "webp"]);
 
   function contents(files, name) {
     const data = files[name]?.content;
@@ -48,11 +50,56 @@
     return result;
   }
 
+  function anchorNumber(node, name) {
+    const value = Number(node?.getElementsByTagNameNS(XDR, name)[0]?.textContent);
+    return Number.isFinite(value) ? value : 0;
+  }
+
   function anchorPosition(anchor) {
     const from = anchor.getElementsByTagNameNS(XDR, "from")[0];
-    const row = Number(from?.getElementsByTagNameNS(XDR, "row")[0]?.textContent || 0);
-    const col = Number(from?.getElementsByTagNameNS(XDR, "col")[0]?.textContent || 0);
-    return { row, col };
+    const to = anchor.getElementsByTagNameNS(XDR, "to")[0];
+    const position = {
+      row: anchorNumber(from, "row"),
+      col: anchorNumber(from, "col"),
+      rowOff: anchorNumber(from, "rowOff"),
+      colOff: anchorNumber(from, "colOff"),
+    };
+    if (to) {
+      position.toRow = anchorNumber(to, "row");
+      position.toCol = anchorNumber(to, "col");
+      position.toRowOff = anchorNumber(to, "rowOff");
+      position.toColOff = anchorNumber(to, "colOff");
+      return position;
+    }
+    const extent = anchor.getElementsByTagNameNS(XDR, "ext")[0];
+    if (extent) {
+      position.extCx = Number(extent.getAttribute("cx")) || 0;
+      position.extCy = Number(extent.getAttribute("cy")) || 0;
+    }
+    return position;
+  }
+
+  function imageUrl(files, imagePath, urls, imageUrls) {
+    const data = files[imagePath]?.content;
+    const extension = imagePath?.split(".").pop()?.toLowerCase();
+    if (!data || !IMAGE_TYPES.has(extension)) return "";
+    let url = imageUrls.get(imagePath);
+    if (!url) {
+      const mime = extension === "jpg" ? "image/jpeg" : `image/${extension}`;
+      const bytes = typeof data === "string" ? new TextEncoder().encode(data) : data;
+      url = URL.createObjectURL(new Blob([bytes], { type: mime }));
+      urls.push(url);
+      imageUrls.set(imagePath, url);
+    }
+    return url;
+  }
+
+  function chartPreview(files, chartPath, urls, imageUrls) {
+    if (!chartPath) return "";
+    const chartXml = xml(files, chartPath);
+    const embed = chartXml?.getElementsByTagNameNS(DRAWING, "blip")[0]?.getAttributeNS(REL, "embed");
+    const imagePath = embed ? relations(files, chartPath).get(embed)?.path : "";
+    return imagePath ? imageUrl(files, imagePath, urls, imageUrls) : "";
   }
 
   function extract(workbook) {
@@ -83,21 +130,12 @@
         const drawingRels = relations(files, drawingPath);
         for (const anchor of Array.from(drawingXml?.documentElement?.childNodes || []).filter((node) => node.nodeType === 1)) {
           const position = anchorPosition(anchor);
-          sheets[index].maxRow = Math.max(sheets[index].maxRow, position.row);
-          sheets[index].maxCol = Math.max(sheets[index].maxCol, position.col);
+          sheets[index].maxRow = Math.max(sheets[index].maxRow, position.row, position.toRow ?? -1);
+          sheets[index].maxCol = Math.max(sheets[index].maxCol, position.col, position.toCol ?? -1);
           for (const picture of Array.from(anchor.getElementsByTagNameNS(XDR, "pic"))) {
             const embed = picture.getElementsByTagNameNS(DRAWING, "blip")[0]?.getAttributeNS(REL, "embed");
-            const imagePath = drawingRels.get(embed)?.path;
-            const data = files[imagePath]?.content;
-            const extension = imagePath?.split(".").pop()?.toLowerCase();
-            if (!data || !["png", "jpg", "jpeg", "gif", "webp"].includes(extension)) continue;
-            let url = imageUrls.get(imagePath);
-            if (!url) {
-              const mime = extension === "jpg" ? "image/jpeg" : `image/${extension}`;
-              url = URL.createObjectURL(new Blob([data], { type: mime }));
-              urls.push(url);
-              imageUrls.set(imagePath, url);
-            }
+            const url = imageUrl(files, drawingRels.get(embed)?.path, urls, imageUrls);
+            if (!url) continue;
             const name = picture.getElementsByTagNameNS(XDR, "cNvPr")[0]?.getAttribute("name") || "Image";
             sheets[index].items.push({ type: "image", url, name, ...position });
           }
@@ -110,7 +148,12 @@
             else sheets[index].plainShapes++;
           }
           for (const frame of Array.from(anchor.getElementsByTagNameNS(XDR, "graphicFrame"))) {
-            sheets[index].items.push({ type: "chart", ...position });
+            const chartId = frame.getElementsByTagNameNS(CHART, "chart")[0]?.getAttributeNS(REL, "id");
+            const preview = chartPreview(files, drawingRels.get(chartId)?.path, urls, imageUrls);
+            const name = frame.getElementsByTagNameNS(XDR, "cNvPr")[0]?.getAttribute("name") || "Chart";
+            sheets[index].items.push(preview
+              ? { type: "image", url: preview, name, chart: true, ...position }
+              : { type: "chart", name, ...position });
           }
         }
       }

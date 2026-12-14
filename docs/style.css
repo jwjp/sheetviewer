@@ -540,6 +540,34 @@ input:focus-visible,
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+.search-tools {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.search-options {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 8;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 150px;
+  padding: 10px 12px;
+  border: 1px solid #d6e2e4;
+  border-radius: 8px;
+  background: #fff;
+  box-shadow: 0 8px 24px #1730401f;
+  color: #34505c;
+  font-size: 13px;
+}
+.search-options label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
 .icon-button {
   width: 31px;
   height: 31px;
@@ -620,6 +648,16 @@ input:focus-visible,
   overflow-wrap: anywhere;
   line-height: 1.5;
   color: #344b58;
+}
+.cell-validation {
+  flex: none;
+  max-width: 280px;
+  margin-right: 10px;
+  overflow: hidden;
+  color: #6d5b2e;
+  font-size: 12px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 .formula-action {
   flex: none;
@@ -720,6 +758,42 @@ input:focus-visible,
 .grid-inner {
   position: relative;
   min-width: 100%;
+}
+.grid-objects {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+}
+.grid-object {
+  position: absolute;
+  overflow: hidden;
+  box-sizing: border-box;
+}
+.grid-object img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  background: #fff;
+}
+.grid-object-text {
+  padding: 4px 6px;
+  overflow: auto;
+  background: #ffffffcc;
+  color: #24343c;
+  font-size: calc(12px * var(--grid-zoom, 1));
+  line-height: 1.4;
+  white-space: pre-wrap;
+}
+.grid-object-chart {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px dashed #8aa0ab;
+  background: #f4f7f8cc;
+  color: #5d7380;
+  font-size: 12px;
+  font-weight: 700;
 }
 .grid-header {
   height: var(--row-height, 34px);
@@ -1100,6 +1174,17 @@ body.resizing-row * {
   background: #f0fbf8;
   box-shadow: inset 0 3px 0 #24b299;
 }
+.sheet-tab.sheet-hidden,
+.sheet-tab.sheet-very-hidden {
+  font-style: italic;
+}
+.sheet-tab-mark {
+  margin-left: 4px;
+  color: #8aa0ab;
+  font-size: 10px;
+  font-style: normal;
+  font-weight: 650;
+}
 .footer-meta {
   margin-left: auto;
   display: flex;
@@ -1304,5 +1389,37 @@ body.resizing-row * {
   }
   .selection-stats {
     padding-right: 12px;
+  }
+}
+@media print {
+  body {
+    background: #fff;
+  }
+  .topbar,
+  .update-banner,
+  .document-bar,
+  .viewer-toolbar,
+  .viewer-footer,
+  .sheet-notice,
+  .sheet-objects,
+  .toast,
+  .drag-overlay,
+  .cell-note,
+  .formula-action {
+    display: none !important;
+  }
+  .app-shell,
+  .main,
+  .viewer,
+  .grid-viewport {
+    height: auto;
+    overflow: visible;
+  }
+  .viewer {
+    padding: 0;
+  }
+  .formula-bar,
+  .grid-viewport {
+    border-color: #c5d0d4;
   }
 }

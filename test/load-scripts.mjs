@@ -1,0 +1,37 @@
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import vm from "node:vm";
+import { DOMParser } from "@xmldom/xmldom";
+
+const require = createRequire(import.meta.url);
+const XLSX = require("../docs/vendor/xlsx.full.min.js");
+
+let blobSequence = 0;
+const urlApi = {
+  createObjectURL: () => `blob:test-${++blobSequence}`,
+  revokeObjectURL: () => {},
+};
+
+const context = vm.createContext({
+  window: {},
+  DOMParser,
+  TextDecoder,
+  TextEncoder,
+  URL: urlApi,
+  Blob,
+  XLSX,
+  console,
+});
+context.window = context;
+
+for (const path of ["docs/cell-objects.js", "docs/cell-styles.js"]) {
+  vm.runInContext(readFileSync(new URL(`../${path}`, import.meta.url), "utf8"), context, { filename: path });
+}
+
+export { XLSX };
+export const CellObjects = context.window.CellObjects;
+export const CellStyles = context.window.CellStyles;
+
+export function data(value) {
+  return JSON.parse(JSON.stringify(value));
+}

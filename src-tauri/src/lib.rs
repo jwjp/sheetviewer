@@ -24,6 +24,39 @@ fn supported_file(path: &Path) -> bool {
         })
 }
 
+fn allowed_external_link(url: &str) -> bool {
+    let url = url.trim();
+    if url.len() > 2048 || url.chars().any(|ch| ch.is_control()) {
+        return false;
+    }
+    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+        .or_else(|| url.strip_prefix("mailto:"));
+    matches!(rest, Some(rest) if !rest.is_empty())
+}
+
+#[tauri::command]
+fn open_link(url: String) -> Result<(), String> {
+    let url = url.trim().to_string();
+    if !allowed_external_link(&url) {
+        return Err("Only web and email links can be opened".into());
+    }
+    #[cfg(windows)]
+    {
+        std::process::Command::new("rundll32")
+            .args(["url.dll,FileProtocolHandler", &url])
+            .spawn()
+            .map_err(|error| error.to_string())?;
+        return Ok(());
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = url;
+        Err("Opening links is only available in the Windows app".into())
+    }
+}
+
 #[tauri::command]
 fn startup_file_name(state: State<'_, StartupFile>) -> Option<String> {
     state
@@ -86,7 +119,8 @@ pub fn run() {
             startup_file_name,
             read_startup_file,
             prepare_update,
-            install_update
+            install_update,
+            open_link
         ])
         .run(tauri::generate_context!())
         .expect("failed to run Sheetview");

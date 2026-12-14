@@ -2,6 +2,13 @@
 
 **English** | [한국어](CHANGELOG.ko.md)
 
+## 0.1.18 — Go to, zoom, links, and notes
+
+- Go to a cell, range, another sheet, or a defined name with Ctrl+G.
+- Zoom the sheet from 50% to 200% without changing the file.
+- Open web and email links, and follow links that point at another cell.
+- Show notes stored on cells.
+
 ## 0.1.17 — Selection statistics and frozen panes
 
 - Show the count, sum, and average of a multi-cell selection in the sheet footer.

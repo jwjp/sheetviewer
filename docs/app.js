@@ -15,6 +15,7 @@
   const MAX_COPY_CELLS = 500000;
   const MAX_FROZEN_ROWS = 80;
   const MAX_FROZEN_COLS = 40;
+  const ZOOMS = [0.5, 0.75, 0.9, 1, 1.1, 1.25, 1.5, 2];
   const ACCEPTED = new Set([
     "csv",
     "tsv",
@@ -85,9 +86,12 @@
     freezeBySheet: [],
     baseRowHeights: [],
     baseColumnWidths: [],
+    zoom: 1,
   };
   let toastTimer = 0;
   let dragDepth = 0;
+  let notePinned = false;
+  let wheelZoom = 0;
   let selectionDragging = false;
   let headerSelectionDrag = null;
   let resizeSession = null;
@@ -177,6 +181,27 @@
     return { rows: 0, cols: 0, rowStart: 0, colStart: 0, topRow: 0, topCol: 0 };
   }
 
+  function zoomSize(size) {
+    if (!size) return 0;
+    return Math.max(1, Math.round(size * state.zoom));
+  }
+
+  function unzoomSize(displayed, min, max) {
+    const base = Math.round(displayed / state.zoom);
+    return Math.max(min, Math.min(max, base));
+  }
+
+  function headerHeight() {
+    return zoomSize(state.rowHeight);
+  }
+
+  function scaledFontSize(value) {
+    const size = parseFloat(value);
+    if (!Number.isFinite(size)) return value;
+    const unit = /pt\s*$/i.test(String(value)) ? "pt" : "px";
+    return `${Math.round(size * state.zoom * 10) / 10}${unit}`;
+  }
+
   function isFrozenRow(r) {
     return r >= state.freeze.rowStart && r < state.freeze.rowStart + state.freeze.rows;
   }
@@ -226,12 +251,13 @@
 
   function applyFreezeLayout(pane) {
     state.freeze = normalizeFreeze(pane);
-    state.rowHeights = state.baseRowHeights.slice();
-    state.columnWidths = state.baseColumnWidths.slice();
-    // A freeze made after scrolling hides the rows and columns above that window.
-    for (let r = 0; r < state.freeze.rowStart; r++) state.rowHeights[r] = 0;
-    for (let c = 0; c < state.freeze.colStart; c++) state.columnWidths[c] = 0;
-    state.rowOffsets = [state.rowHeight];
+    // Base sizes stay at 100%. Zoom and hidden rows above a scrolled freeze
+    // are applied only to the sizes used for layout.
+    state.rowHeights = state.baseRowHeights.map((height, r) =>
+      r < state.freeze.rowStart ? 0 : zoomSize(height));
+    state.columnWidths = state.baseColumnWidths.map((width, c) =>
+      c < state.freeze.colStart ? 0 : zoomSize(width));
+    state.rowOffsets = [headerHeight()];
     for (const height of state.rowHeights)
       state.rowOffsets.push(state.rowOffsets.at(-1) + height);
     rebuildColumnOffsets();
@@ -445,6 +471,8 @@
       state.conditionalRulesBySheet = cellStyles?.conditionalRules || [];
       state.defaultCellStyle = cellStyles?.defaultStyle || {};
       state.freezeBySheet = window.CellStyles.freezePanes(workbook);
+      state.zoom = 1;
+      updateZoomControls();
       state.file = file;
       state.workbook = workbook;
       state.activeIndex = 0;
@@ -681,7 +709,8 @@
 
   function renderGridStructure() {
     elements.gridInner.replaceChildren();
-    elements.gridInner.style.setProperty("--row-height", `${state.rowHeight}px`);
+    elements.gridInner.style.setProperty("--row-height", `${headerHeight()}px`);
+    elements.gridInner.style.setProperty("--grid-zoom", String(state.zoom));
     elements.gridInner.style.setProperty("--cell-padding", state.compactGrid ? "2px" : "10px");
     elements.gridInner.style.setProperty("--cell-vertical-padding", state.compactGrid ? "2px" : "6px");
     elements.gridInner.style.width = `${gridWidth()}px`;
@@ -771,6 +800,7 @@
       else if (property === "backgroundBar") element.style.setProperty("--cell-databar", item);
       else if (property === "diagonalUp") element.style.setProperty("--cell-diagonal-up", item);
       else if (property === "diagonalDown") element.style.setProperty("--cell-diagonal-down", item);
+      else if (property === "fontSize") element.style.fontSize = scaledFontSize(item);
       else if (["rotation", "shrinkToFit", "icon", "iconColor", "hideValue"].includes(property)) continue;
       else element.style[property] = item;
     }
@@ -795,7 +825,8 @@
       for (const run of runs) {
         const part = document.createElement("span");
         part.textContent = run.text;
-        for (const [property, item] of Object.entries(run.style)) part.style[property] = item;
+        for (const [property, item] of Object.entries(run.style))
+          part.style[property] = property === "fontSize" ? scaledFontSize(item) : item;
         content.append(part);
       }
     } else content.append(document.createTextNode(value));
@@ -810,7 +841,24 @@
     if (formatting?.shrinkToFit && !formatting?.rotation)
       element.classList.add("shrink-fit");
     element.append(content);
-    element.title = value;
+    const link = typeof cell?.l?.Target === "string" ? cell.l.Target : "";
+    if (link) {
+      element.classList.add("has-link");
+      element.dataset.link = link;
+      if (!element.style.color) element.style.color = "#0563c1";
+      if (!element.style.textDecoration) {
+        element.style.textDecoration = "underline";
+        element.style.textUnderlineOffset = "2px";
+      }
+    }
+    if (commentParts(cell).length) {
+      element.classList.add("has-comment");
+      const mark = document.createElement("span");
+      mark.className = "cell-comment-mark";
+      mark.setAttribute("aria-hidden", "true");
+      element.append(mark);
+    }
+    element.title = value || link;
     return element;
   }
 
@@ -1050,7 +1098,246 @@
     container.title = items.map(([label, value]) => `${label} ${value}`).join(", ");
   }
 
+  function commentParts(cell) {
+    if (!Array.isArray(cell?.c)) return [];
+    return cell.c.flatMap((note) => {
+      const text = String(note?.t ?? "").trim();
+      if (!text) return [];
+      return [{ author: String(note?.a ?? "").trim(), text }];
+    });
+  }
+
+  function hideCellNote(force = false) {
+    if (notePinned && !force) return;
+    notePinned = false;
+    $("cellNote").classList.add("hidden");
+  }
+
+  function showCellNote(anchor, pin) {
+    const parts = commentParts(state.sheet?.[`${columnName(Number(anchor.dataset.col))}${Number(anchor.dataset.row) + 1}`]);
+    const note = $("cellNote");
+    if (!parts.length) {
+      hideCellNote(true);
+      return;
+    }
+    notePinned = pin;
+    note.replaceChildren();
+    for (const part of parts) {
+      const block = document.createElement("p");
+      if (part.author) {
+        const author = document.createElement("strong");
+        author.textContent = part.author;
+        block.append(author);
+      }
+      block.append(document.createTextNode(part.author ? `\n${part.text}` : part.text));
+      note.append(block);
+    }
+    note.classList.remove("hidden");
+    const rect = anchor.getBoundingClientRect();
+    const width = note.offsetWidth;
+    const height = note.offsetHeight;
+    let left = rect.right + 8;
+    let top = rect.top;
+    if (left + width > window.innerWidth - 8) left = Math.max(8, rect.left - width - 8);
+    if (top + height > window.innerHeight - 8) top = Math.max(8, window.innerHeight - height - 8);
+    note.style.left = `${left}px`;
+    note.style.top = `${top}px`;
+  }
+
+  function safeExternalUrl(target) {
+    let url;
+    try {
+      url = new URL(target);
+    } catch {
+      return "";
+    }
+    if (!["http:", "https:", "mailto:"].includes(url.protocol) || url.href.length > 2048)
+      return "";
+    return url.href;
+  }
+
+  async function followLink(target) {
+    if (!target) return;
+    if (target.startsWith("#")) {
+      goToReference(target.slice(1));
+      return;
+    }
+    const href = safeExternalUrl(target);
+    if (!href) {
+      showToast("Only web and email links can be opened.", true);
+      return;
+    }
+    const invoke = window.__TAURI__?.core?.invoke;
+    if (invoke) {
+      try {
+        await invoke("open_link", { url: href });
+      } catch (error) {
+        console.error("Failed to open link:", error);
+        showToast("The link could not be opened.", true);
+      }
+      return;
+    }
+    window.open(href, "_blank", "noopener,noreferrer");
+  }
+
+  function definedNameRef(name) {
+    const names = state.workbook?.Workbook?.Names || [];
+    const match = names.find((item) =>
+      item?.Name && item.Ref && item.Name.toLocaleLowerCase() === name.toLocaleLowerCase());
+    return match ? String(match.Ref) : "";
+  }
+
+  function splitSheetAddress(text) {
+    if (text.startsWith("'")) {
+      let name = "";
+      for (let i = 1; i < text.length; i++) {
+        if (text[i] === "'") {
+          if (text[i + 1] === "'") {
+            name += "'";
+            i++;
+            continue;
+          }
+          if (text[i + 1] !== "!") return null;
+          return { sheetName: name, ref: text.slice(i + 2) };
+        }
+        name += text[i];
+      }
+      return null;
+    }
+    const bang = text.indexOf("!");
+    if (bang < 0) return { sheetName: null, ref: text };
+    return { sheetName: text.slice(0, bang), ref: text.slice(bang + 1) };
+  }
+
+  function parseAddress(ref) {
+    const cleaned = ref.replace(/\$/g, "");
+    if (!/^[A-Za-z]{1,3}[1-9][0-9]{0,6}(?::[A-Za-z]{1,3}[1-9][0-9]{0,6})?$/.test(cleaned))
+      return null;
+    try {
+      if (cleaned.includes(":")) return XLSX.utils.decode_range(cleaned);
+      const cell = XLSX.utils.decode_cell(cleaned);
+      return { s: cell, e: cell };
+    } catch {
+      return null;
+    }
+  }
+
+  function resolveLocation(raw) {
+    let text = raw.trim();
+    if (!text) return { error: "empty" };
+    if (!text.includes("!") && !parseAddress(text)) {
+      const named = definedNameRef(text);
+      if (!named) return { error: "invalid" };
+      text = named;
+    }
+    const parts = splitSheetAddress(text);
+    if (!parts) return { error: "invalid" };
+    const range = parseAddress(parts.ref);
+    if (!range) return { error: "invalid" };
+    let sheetIndex = state.activeIndex;
+    if (parts.sheetName) {
+      const wanted = parts.sheetName.toLocaleLowerCase();
+      sheetIndex = state.workbook.SheetNames.findIndex((name) =>
+        name.toLocaleLowerCase() === wanted);
+      if (sheetIndex < 0) return { error: "sheet" };
+    }
+    return { sheetIndex, range };
+  }
+
+  function sheetLimits(index) {
+    if (index === state.activeIndex)
+      return { rows: state.rowCount, cols: state.colCount };
+    const sheet = state.workbook.Sheets[state.workbook.SheetNames[index]];
+    let rows = 0;
+    let cols = 0;
+    if (sheet?.["!ref"]) {
+      try {
+        const range = XLSX.utils.decode_range(sheet["!ref"]);
+        rows = range.e.r + 1;
+        cols = range.e.c + 1;
+      } catch {
+        // A bad range falls back to the minimum grid.
+      }
+    }
+    return {
+      rows: Math.min(MAX_ROWS, Math.max(30, rows)),
+      cols: Math.min(MAX_COLS, Math.max(12, cols)),
+    };
+  }
+
+  function goToReference(raw) {
+    const location = resolveLocation(raw);
+    const fail = (message) => {
+      const error = $("gotoError");
+      if ($("gotoDialog").open) error.textContent = message;
+      else showToast(message, true);
+      return false;
+    };
+    if (location.error === "empty") return false;
+    if (location.error === "sheet") return fail("That sheet is not in this file.");
+    if (location.error)
+      return fail("Enter a cell like A1, a range like A1:C10, or a sheet like Sheet2!B4.");
+    const limits = sheetLimits(location.sheetIndex);
+    const { s, e } = location.range;
+    if (s.r >= limits.rows || e.r >= limits.rows || s.c >= limits.cols || e.c >= limits.cols)
+      return fail("That cell is outside the rows and columns shown for this sheet.");
+    if (location.sheetIndex !== state.activeIndex) activateSheet(location.sheetIndex);
+    if (s.r === e.r && s.c === e.c) selectCell(s.r, s.c);
+    else {
+      state.selectionAnchor = { r: s.r, c: s.c };
+      state.selected = { r: e.r, c: e.c };
+      state.selectionScope = "cells";
+      updateSelectionBar();
+      syncSelectionClasses();
+      scrollCellIntoView(s.r, s.c);
+      scheduleRender();
+      elements.gridViewport.focus({ preventScroll: true });
+    }
+    if (state.rowHeights[s.r] === 0 || state.columnWidths[s.c] === 0)
+      showToast("That cell is hidden by the frozen pane. Unfreeze to see it.");
+    return true;
+  }
+
+  function openGoto() {
+    if (!state.sheet) return;
+    const bounds = selectionBounds();
+    const first = `${columnName(bounds.firstCol)}${bounds.firstRow + 1}`;
+    const last = `${columnName(bounds.lastCol)}${bounds.lastRow + 1}`;
+    $("gotoError").textContent = "";
+    $("gotoInput").value = first === last ? first : `${first}:${last}`;
+    $("gotoDialog").showModal();
+    $("gotoInput").select();
+  }
+
+  function updateZoomControls() {
+    $("zoomLevel").textContent = `${Math.round(state.zoom * 100)}%`;
+    $("zoomOut").disabled = state.zoom === ZOOMS[0];
+    $("zoomIn").disabled = state.zoom === ZOOMS.at(-1);
+  }
+
+  function setZoom(zoom) {
+    const next = ZOOMS.includes(zoom) ? zoom : 1;
+    if (!state.sheet || next === state.zoom) {
+      state.zoom = next;
+      updateZoomControls();
+      return;
+    }
+    state.zoom = next;
+    applyFreezeLayout(state.freeze);
+    renderGridStructure();
+    renderRows();
+    updateZoomControls();
+    scrollCellIntoView(state.selected.r, state.selected.c);
+    elements.gridViewport.focus({ preventScroll: true });
+  }
+
+  function stepZoom(direction) {
+    const index = Math.max(0, ZOOMS.indexOf(state.zoom));
+    setZoom(ZOOMS[Math.max(0, Math.min(ZOOMS.length - 1, index + direction))]);
+  }
+
   function updateSelectionBar() {
+    hideCellNote(true);
     const address = `${columnName(state.selected.c)}${state.selected.r + 1}`;
     const cell = state.sheet?.[address];
     const bounds = selectionBounds();
@@ -1060,6 +1347,13 @@
     $("cellAddress").textContent = selectionAddress;
     $("cellAddress").title = selectionAddress;
     $("cellValue").textContent = cell?.f ? `=${cell.f}` : cellText(cell);
+    const link = typeof cell?.l?.Target === "string" ? cell.l.Target : "";
+    const linkButton = $("cellLink");
+    linkButton.classList.toggle("hidden", !link);
+    linkButton.dataset.link = link;
+    linkButton.textContent = link.startsWith("#") ? "Go to link" : "Open link";
+    linkButton.title = (typeof cell?.l?.Tooltip === "string" && cell.l.Tooltip) || link;
+    $("cellNoteButton").classList.toggle("hidden", commentParts(cell).length === 0);
     updateSelectionStats();
   }
 
@@ -1196,11 +1490,9 @@
   }
 
   function applyColumnWidth(c, width) {
-    state.columnWidths[c] = Math.max(
-      MIN_COL_WIDTH,
-      Math.min(MAX_COL_WIDTH, Math.round(width)),
-    );
-    state.baseColumnWidths[c] = state.columnWidths[c];
+    const base = unzoomSize(width, MIN_COL_WIDTH, MAX_COL_WIDTH);
+    state.baseColumnWidths[c] = base;
+    state.columnWidths[c] = zoomSize(base);
     rebuildColumnOffsets();
     const totalWidth = `${gridWidth()}px`;
     elements.gridInner.style.width = totalWidth;
@@ -1236,7 +1528,7 @@
     if (!context) return;
     const sampleCell = elements.gridInner.querySelector(".grid-cell");
     context.font = sampleCell ? getComputedStyle(sampleCell).font : "13px sans-serif";
-    let width = Math.max(MIN_COL_WIDTH, context.measureText(columnName(c)).width + 24);
+    let width = Math.max(MIN_COL_WIDTH, context.measureText(columnName(c)).width + 24 * state.zoom);
     for (const address of state.cellKeys) {
       const coordinate = XLSX.utils.decode_cell(address);
       if (coordinate.c !== c || coordinate.r >= state.rowCount) continue;
@@ -1245,7 +1537,7 @@
       for (const line of value.replace(/\t/g, " ").split(/\r\n|\r|\n/))
         width = Math.max(
           width,
-          context.measureText(line).width + (state.compactGrid ? 5 : 21),
+          context.measureText(line).width + (state.compactGrid ? 5 : 21) * state.zoom,
         );
       if (width >= MAX_COL_WIDTH) break;
     }
@@ -1253,14 +1545,12 @@
   }
 
   function applyRowHeight(r, height) {
-    const next = Math.max(
-      MIN_ROW_HEIGHT,
-      Math.min(MAX_ROW_HEIGHT, Math.round(height)),
-    );
+    const base = unzoomSize(height, MIN_ROW_HEIGHT, MAX_ROW_HEIGHT);
+    const next = zoomSize(base);
     const change = next - state.rowHeights[r];
     if (!change) return;
     state.rowHeights[r] = next;
-    state.baseRowHeights[r] = next;
+    state.baseRowHeights[r] = base;
     for (let i = r + 1; i < state.rowOffsets.length; i++)
       state.rowOffsets[i] += change;
     elements.gridInner.style.height = `${gridHeight()}px`;
@@ -1290,6 +1580,7 @@
   function autoFitRow(r) {
     const probe = document.createElement("div");
     probe.className = "grid-cell row-measure";
+    probe.style.setProperty("--grid-zoom", "1");
     probe.style.setProperty("--cell-padding", state.compactGrid ? "2px" : "10px");
     probe.style.setProperty("--cell-vertical-padding", state.compactGrid ? "2px" : "6px");
     document.body.append(probe);
@@ -1297,13 +1588,13 @@
     for (let c = 0; c < state.colCount; c++) {
       const value = cellText(state.sheet[`${columnName(c)}${r + 1}`]);
       if (!value) continue;
-      probe.style.width = `${state.columnWidths[c]}px`;
+      probe.style.width = `${state.baseColumnWidths[c] || state.columnWidths[c]}px`;
       probe.textContent = value;
       height = Math.max(height, Math.ceil(probe.getBoundingClientRect().height));
       if (height >= MAX_ROW_HEIGHT) break;
     }
     probe.remove();
-    applyRowHeight(r, height);
+    applyRowHeight(r, height * state.zoom);
     scheduleRender();
   }
 
@@ -1470,14 +1761,39 @@
     event.target.value = "";
   });
   elements.gridViewport.addEventListener("scroll", () => {
+    hideCellNote(true);
     positionFreezeStrip();
     positionFrozenMerges();
     scheduleRender();
   });
+  elements.gridViewport.addEventListener("wheel", (event) => {
+    if (!event.ctrlKey || !state.sheet) return;
+    event.preventDefault();
+    wheelZoom += event.deltaY;
+    if (Math.abs(wheelZoom) < 40) return;
+    stepZoom(wheelZoom > 0 ? -1 : 1);
+    wheelZoom = 0;
+  }, { passive: false });
+  elements.gridViewport.addEventListener("pointerover", (event) => {
+    if (!(event.target instanceof Element)) return;
+    const cell = event.target.closest(".grid-cell.has-comment");
+    if (!cell) {
+      hideCellNote();
+      return;
+    }
+    showCellNote(cell, false);
+  });
+  elements.gridViewport.addEventListener("pointerleave", () => hideCellNote());
   elements.gridViewport.addEventListener("pointerdown", (event) => {
     if (!state.sheet || (event.pointerType === "mouse" && event.button !== 0)) return;
     if (!(event.target instanceof Element) || !event.target.closest(".grid-cell"))
       return;
+    const linked = event.target.closest(".grid-cell")?.dataset.link;
+    if (linked && (event.ctrlKey || event.metaKey) && !event.shiftKey) {
+      event.preventDefault();
+      followLink(linked);
+      return;
+    }
     const cell = cellAtPoint(event.clientX, event.clientY);
     if (!cell) return;
     event.preventDefault();
@@ -1561,6 +1877,8 @@
     }
   });
   document.addEventListener("keydown", (event) => {
+    if ($("gotoDialog").open) return;
+    if (event.key === "Escape") hideCellNote(true);
     if (!state.sheet || event.altKey) return;
     if (event.key === "F3" && !event.ctrlKey && !event.metaKey) {
       event.preventDefault();
@@ -1569,15 +1887,38 @@
     }
     if (!(event.ctrlKey || event.metaKey)) return;
     const key = event.key.toLowerCase();
+    const typing = event.target instanceof Element &&
+      event.target.closest("input, textarea, [contenteditable]");
+    if (key === "g" && !event.shiftKey) {
+      event.preventDefault();
+      openGoto();
+      return;
+    }
+    if (!typing && !event.shiftKey &&
+        (event.code === "Equal" || event.code === "NumpadAdd")) {
+      event.preventDefault();
+      stepZoom(1);
+      return;
+    }
+    if (!typing && !event.shiftKey &&
+        (event.code === "Minus" || event.code === "NumpadSubtract")) {
+      event.preventDefault();
+      stepZoom(-1);
+      return;
+    }
+    if (!typing && !event.shiftKey &&
+        (event.code === "Digit0" || event.code === "Numpad0")) {
+      event.preventDefault();
+      setZoom(1);
+      return;
+    }
     if (key === "f" && !event.shiftKey) {
       event.preventDefault();
       elements.search.focus();
       elements.search.select();
       return;
     }
-    if (key !== "a") return;
-    if (event.target instanceof Element &&
-        event.target.closest("input, textarea, [contenteditable]")) return;
+    if (key !== "a" || event.shiftKey || typing) return;
     event.preventDefault();
     selectAll();
   });
@@ -1595,6 +1936,25 @@
   $("searchPrev").addEventListener("click", () => moveMatch(-1));
   $("searchNext").addEventListener("click", () => moveMatch(1));
   $("freezeButton").addEventListener("click", toggleFreeze);
+  $("gotoButton").addEventListener("click", openGoto);
+  $("gotoCancel").addEventListener("click", () => $("gotoDialog").close());
+  $("gotoForm").addEventListener("submit", (event) => {
+    event.preventDefault();
+    if (goToReference($("gotoInput").value)) $("gotoDialog").close();
+  });
+  $("gotoInput").addEventListener("input", () => {
+    $("gotoError").textContent = "";
+  });
+  $("zoomOut").addEventListener("click", () => stepZoom(-1));
+  $("zoomIn").addEventListener("click", () => stepZoom(1));
+  $("zoomLevel").addEventListener("click", () => setZoom(1));
+  $("cellLink").addEventListener("click", () => followLink($("cellLink").dataset.link));
+  $("cellNoteButton").addEventListener("click", () => {
+    const cell = elements.gridInner.querySelector(
+      `.grid-cell.has-comment[data-row="${state.selected.r}"][data-col="${state.selected.c}"]`,
+    );
+    if (cell) showCellNote(cell, true);
+  });
 
   document.addEventListener("dragenter", (event) => {
     if (!event.dataTransfer?.types.includes("Files")) return;

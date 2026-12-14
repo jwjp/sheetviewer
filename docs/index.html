@@ -170,6 +170,42 @@
             <div class="toolbar-stat" id="dimensionText"></div>
             <div class="toolbar-spacer"></div>
             <button
+              class="button button-quiet goto-button"
+              id="gotoButton"
+              type="button"
+              title="Go to a cell, range, or sheet (Ctrl+G)"
+            >
+              Go to
+            </button>
+            <div class="zoom-control" role="group" aria-label="Zoom">
+              <button
+                class="icon-button"
+                id="zoomOut"
+                type="button"
+                title="Zoom out"
+                aria-label="Zoom out"
+              >
+                −
+              </button>
+              <button
+                class="zoom-level"
+                id="zoomLevel"
+                type="button"
+                title="Reset zoom to 100%"
+              >
+                100%
+              </button>
+              <button
+                class="icon-button"
+                id="zoomIn"
+                type="button"
+                title="Zoom in"
+                aria-label="Zoom in"
+              >
+                +
+              </button>
+            </div>
+            <button
               class="button button-quiet freeze-button"
               id="freezeButton"
               type="button"
@@ -216,6 +252,21 @@
             <span class="cell-address" id="cellAddress">A1</span>
             <span class="formula-fx">fx</span>
             <span class="formula-value" id="cellValue"></span>
+            <button
+              class="formula-action hidden"
+              id="cellLink"
+              type="button"
+            >
+              Open link
+            </button>
+            <button
+              class="formula-action hidden"
+              id="cellNoteButton"
+              type="button"
+              title="Show the note on this cell"
+            >
+              Note
+            </button>
           </div>
 
           <div class="sheet-notice hidden" id="sheetNotice"></div>
@@ -228,7 +279,7 @@
             class="grid-viewport"
             id="gridViewport"
             tabindex="0"
-            aria-label="Spreadsheet grid. Click or drag column and row headings to select their data, or press Control A to select all data. Drag to select cells, use Shift and arrow keys to extend a selection, and press Control C to copy. Drag a heading divider to resize it or double-click to fit contents. Frozen panes stay visible while scrolling."
+            aria-label="Spreadsheet grid. Click or drag column and row headings to select their data, or press Control A to select all data. Drag to select cells, use Shift and arrow keys to extend a selection, and press Control C to copy. Press Control G to go to a cell. Use the zoom controls or Control and the mouse wheel to zoom. Drag a heading divider to resize it or double-click to fit contents. Frozen panes stay visible while scrolling. Control-click a link to open it."
           >
             <div class="grid-inner" id="gridInner"></div>
           </div>
@@ -257,6 +308,27 @@
         role="status"
         aria-live="polite"
       ></div>
+      <dialog class="goto-dialog" id="gotoDialog" aria-labelledby="gotoTitle">
+        <form id="gotoForm">
+          <h2 id="gotoTitle">Go to</h2>
+          <label for="gotoInput">Cell, range, sheet, or name</label>
+          <input
+            id="gotoInput"
+            type="text"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="A1, B2:D10, Sheet2!A1"
+          />
+          <p class="goto-error" id="gotoError"></p>
+          <div class="dialog-actions">
+            <button class="button button-quiet" id="gotoCancel" type="button">
+              Cancel
+            </button>
+            <button class="button button-primary" type="submit">Go</button>
+          </div>
+        </form>
+      </dialog>
+      <div class="cell-note hidden" id="cellNote" role="tooltip"></div>
       <input
         type="file"
         id="fileInput"

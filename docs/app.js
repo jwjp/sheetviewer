@@ -626,7 +626,7 @@
     return `${(bytes / 1048576).toFixed(1)} MB`;
   }
 
-  function activateSheet(index) {
+  function activateSheet(index, options = {}) {
     finishPointerInteraction();
     state.activeIndex = index;
     const name = state.workbook.SheetNames[index];
@@ -728,11 +728,14 @@
     state.selected = origin;
     state.selectionAnchor = { ...origin };
     state.selectionScope = "cells";
-    state.matches = [];
-    state.matchIndex = -1;
-    state.query = "";
-    elements.search.value = "";
-    elements.searchCount.textContent = "";
+    if (!options.preserveSearch) {
+      state.matches = [];
+      state.matchIndex = -1;
+      state.query = "";
+      elements.search.value = "";
+      elements.searchCount.textContent = "";
+      elements.searchCount.title = "";
+    }
     $("sheetName").textContent = name;
     updateDimensionText();
     $("footerCount").textContent = state.filledCellCount
@@ -819,7 +822,9 @@
       tab.textContent = name;
       tab.title = name;
       tab.setAttribute("aria-selected", String(index === state.activeIndex));
-      tab.addEventListener("click", () => activateSheet(index));
+      tab.addEventListener("click", () => {
+        if (index !== state.activeIndex) activateSheet(index, { preserveSearch: true });
+      });
       elements.tabs.append(tab);
     });
   }
@@ -1137,7 +1142,11 @@
       state.rowCount,
       rowAtOffset(viewport.scrollTop + viewport.clientHeight) + 9,
     );
-    const matchSet = new Set(state.matches.map((entry) => entry.address));
+    const matchSet = new Set(
+      state.matches
+        .filter((entry) => entry.sheet === state.activeIndex)
+        .map((entry) => entry.address),
+    );
     const bounds = selectionBounds();
     const merges = state.sheet["!merges"] || [];
     const fragment = document.createDocumentFragment();
@@ -1925,28 +1934,82 @@
     return r;
   }
 
-  function runSearch() {
-    state.query = elements.search.value.trim().toLocaleLowerCase();
-    state.matches = [];
-    state.matchIndex = -1;
-    if (state.query) {
-      for (const address of state.cellKeys) {
-        const coordinate = XLSX.utils.decode_cell(address);
-        if (coordinate.r >= MAX_ROWS || coordinate.c >= MAX_COLS) continue;
-        if (
-          displayText(state.sheet[address])
-            .toLocaleLowerCase()
-            .includes(state.query)
-        ) {
-          state.matches.push({ address, ...coordinate });
-        }
-      }
-      state.matches.sort((a, b) => a.r - b.r || a.c - b.c);
+  // A sheet in formula view is searched by formula text. Other sheets use saved values.
+  function sheetSearchText(cell, sheetIndex) {
+    if (state.showFormulasBySheet[sheetIndex]) {
+      const formula = formulaText(cell);
+      if (formula) return formula;
     }
-    elements.searchCount.textContent = state.query
-      ? countLabel(state.matches.length, "match", "matches")
-      : "";
-    if (state.matches.length) moveMatch(1);
+    return cellText(cell);
+  }
+
+  function formulaSheetName(name) {
+    const simple = /^[\p{L}_][\p{L}\p{N}._]*$/u.test(name) && !parseAddress(name);
+    return simple ? name : `'${name.replaceAll("'", "''")}'`;
+  }
+
+  function matchLocation(entry) {
+    if (state.workbook.SheetNames.length < 2) return entry.address;
+    return `${formulaSheetName(state.workbook.SheetNames[entry.sheet])}!${entry.address}`;
+  }
+
+  function updateSearchCount() {
+    const count = elements.searchCount;
+    if (!state.query) {
+      count.textContent = "";
+      count.title = "";
+      return;
+    }
+    const entry = state.matches[state.matchIndex];
+    if (!entry) {
+      count.textContent = countLabel(state.matches.length, "match", "matches");
+      count.title = "";
+      return;
+    }
+    const location = matchLocation(entry);
+    const position = `${state.matchIndex + 1}/${state.matches.length}`;
+    count.textContent = state.workbook.SheetNames.length > 1
+      ? `${position} ${location}`
+      : position;
+    count.title = location;
+  }
+
+  // Results start on the current sheet, then continue through the following sheets.
+  function collectMatches(query) {
+    const names = state.workbook.SheetNames;
+    const matches = [];
+    for (let offset = 0; offset < names.length; offset++) {
+      const sheetIndex = (state.activeIndex + offset) % names.length;
+      const sheet = state.workbook.Sheets[names[sheetIndex]];
+      const found = [];
+      for (const address of Object.keys(sheet)) {
+        if (address[0] === "!") continue;
+        let coordinate;
+        try {
+          coordinate = XLSX.utils.decode_cell(address);
+        } catch {
+          continue;
+        }
+        if (coordinate.r >= MAX_ROWS || coordinate.c >= MAX_COLS) continue;
+        if (!sheetSearchText(sheet[address], sheetIndex).toLocaleLowerCase().includes(query))
+          continue;
+        found.push({ sheet: sheetIndex, address, r: coordinate.r, c: coordinate.c });
+      }
+      found.sort((a, b) => a.r - b.r || a.c - b.c);
+      matches.push(...found);
+    }
+    return matches;
+  }
+
+  function runSearch() {
+    if (!state.workbook) return;
+    state.query = elements.search.value.trim().toLocaleLowerCase();
+    state.matchIndex = -1;
+    state.matches = state.query ? collectMatches(state.query) : [];
+    updateSearchCount();
+    // A partial query must not pull the view onto another sheet. Next, Enter,
+    // and F3 open a match that is not on this sheet.
+    if (state.matches[0]?.sheet === state.activeIndex) moveMatch(1);
     else scheduleRender();
   }
 
@@ -1956,7 +2019,9 @@
       (state.matchIndex + direction + state.matches.length) %
       state.matches.length;
     const target = state.matches[state.matchIndex];
-    elements.searchCount.textContent = `${state.matchIndex + 1}/${state.matches.length}`;
+    updateSearchCount();
+    if (target.sheet !== state.activeIndex)
+      activateSheet(target.sheet, { preserveSearch: true });
     selectCell(target.r, target.c);
     const concealed = concealmentMessage(target.r, target.c);
     if (concealed) showToast(concealed);

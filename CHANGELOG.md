@@ -2,6 +2,12 @@
 
 **English** | [한국어](CHANGELOG.ko.md)
 
+## 0.1.23 — Workbook search
+
+- Find text on every sheet, starting from the current sheet.
+- Keep the current sheet while typing. Next, Enter, or F3 opens a match on another sheet and shows its location, such as Sheet!A1.
+- Sheets in formula view match formula text. Other sheets match saved values.
+
 ## 0.1.22 — Formula view
 
 - Show stored formulas on the grid for the current sheet. The file is not changed or recalculated.

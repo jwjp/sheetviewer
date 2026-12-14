@@ -2,6 +2,12 @@
 
 **English** | [한국어](CHANGELOG.ko.md)
 
+## 0.1.22 — Formula view
+
+- Show stored formulas on the grid for the current sheet. The file is not changed or recalculated.
+- Find and copy follow the formula text while that view is on. Selection statistics keep using saved numbers.
+- Turn the view on or off with the Formulas button or Ctrl+`.
+
 ## 0.1.21 — Edge navigation
 
 - Jump along filled cells with Ctrl+arrow. Concealed rows and columns are skipped.

@@ -92,6 +92,7 @@
     rowHidden: [],
     colHidden: [],
     revealHiddenBySheet: [],
+    showFormulasBySheet: [],
     zoom: 1,
   };
   let toastTimer = 0;
@@ -441,8 +442,26 @@
       return String(cell.v);
     if (cell.w != null) return String(cell.w);
     if (cell.v != null) return String(cell.v);
-    if (cell.f) return `=${cell.f}`;
+    if (cell.f) return formulaText(cell);
     return "";
+  }
+
+  function showFormulas() {
+    return Boolean(state.showFormulasBySheet[state.activeIndex]);
+  }
+
+  function formulaText(cell) {
+    if (typeof cell?.f !== "string" || cell.f === "") return "";
+    return cell.f.charAt(0) === "=" ? cell.f : `=${cell.f}`;
+  }
+
+  // Formula view replaces the grid text only. Statistics stay on stored numbers.
+  function displayText(cell) {
+    if (showFormulas()) {
+      const formula = formulaText(cell);
+      if (formula) return formula;
+    }
+    return cellText(cell);
   }
 
   function cellFillColor(cell) {
@@ -560,6 +579,7 @@
       state.defaultCellStyle = cellStyles?.defaultStyle || {};
       state.freezeBySheet = window.CellStyles.freezePanes(workbook);
       state.revealHiddenBySheet = [];
+      state.showFormulasBySheet = [];
       state.zoom = 1;
       updateZoomControls();
       state.file = file;
@@ -726,6 +746,7 @@
     updateSelectionBar();
     updateFreezeButton();
     updateHiddenButton();
+    updateFormulaButton();
     renderRows();
     if (state.actualRows > MAX_ROWS || state.actualCols > MAX_COLS) {
       showToast(
@@ -891,13 +912,16 @@
     const address = `${columnName(c)}${r + 1}`;
     const cell = state.sheet[address];
     const value = cellText(cell);
+    const showingFormula = showFormulas() && formulaText(cell) !== "";
+    const shown = showingFormula ? formulaText(cell) : value;
     const element = document.createElement("div");
     element.className = "grid-cell";
     for (const name of concealmentMarks(c, state.colHidden)) element.classList.add(name);
     element.style.width = `${state.columnWidths[c]}px`;
     element.dataset.row = String(r);
     element.dataset.col = String(c);
-    if (cell?.t === "n") element.classList.add("is-number");
+    if (cell?.t === "n" && !showingFormula) element.classList.add("is-number");
+    if (showingFormula) element.classList.add("shows-formula");
     const fill = cellFillColor(cell);
     if (fill) element.style.setProperty("--cell-fill", fill);
     const formatting = formattingAt(address, r, c, cell);
@@ -911,6 +935,7 @@
       else if (["rotation", "shrinkToFit", "icon", "iconColor", "hideValue"].includes(property)) continue;
       else element.style[property] = item;
     }
+    if (showingFormula) element.style.textAlign = "left";
     if (inSelection(r, c, bounds)) element.classList.add("selected");
     if (state.selected.r === r && state.selected.c === c)
       element.classList.add("selection-focus");
@@ -926,9 +951,9 @@
       content.append(icon);
     }
     const runs = state.richTextBySheet[state.activeIndex]?.get(address);
-    if (formatting?.hideValue) {
+    if (formatting?.hideValue && !showingFormula) {
       // Icon-only conditional formatting still keeps the value in the formula bar.
-    } else if (runs && runs.map((run) => run.text).join("") === value) {
+    } else if (!showingFormula && runs && runs.map((run) => run.text).join("") === value) {
       for (const run of runs) {
         const part = document.createElement("span");
         part.textContent = run.text;
@@ -936,7 +961,7 @@
           part.style[property] = property === "fontSize" ? scaledFontSize(item) : item;
         content.append(part);
       }
-    } else content.append(document.createTextNode(value));
+    } else content.append(document.createTextNode(shown));
     if (formatting?.rotation) {
       content.style.width = "max-content";
       content.style.whiteSpace = "nowrap";
@@ -945,7 +970,7 @@
       content.style.transform = `rotate(${formatting.rotation}deg)`;
       content.style.transformOrigin = "center";
     }
-    if (formatting?.shrinkToFit && !formatting?.rotation)
+    if (formatting?.shrinkToFit && !formatting?.rotation && !showingFormula)
       element.classList.add("shrink-fit");
     element.append(content);
     const link = typeof cell?.l?.Target === "string" ? cell.l.Target : "";
@@ -965,7 +990,7 @@
       mark.setAttribute("aria-hidden", "true");
       element.append(mark);
     }
-    element.title = value || link;
+    element.title = shown || link;
     return element;
   }
 
@@ -1526,6 +1551,27 @@
     elements.gridViewport.focus({ preventScroll: true });
   }
 
+  function updateFormulaButton() {
+    const button = $("formulaButton");
+    const shown = showFormulas();
+    button.title = shown
+      ? "Show saved values (Ctrl+`)"
+      : "Show formulas instead of saved values. This does not change the file. (Ctrl+`)";
+    button.setAttribute("aria-pressed", String(shown));
+  }
+
+  function toggleShowFormulas() {
+    if (!state.sheet) return;
+    const next = !showFormulas();
+    state.showFormulasBySheet[state.activeIndex] = next;
+    updateFormulaButton();
+    if (state.query) runSearch();
+    else renderRows();
+    if (next && !state.cellKeys.some((key) => formulaText(state.sheet[key])))
+      showToast("This sheet has no stored formulas.");
+    elements.gridViewport.focus({ preventScroll: true });
+  }
+
   function updateFreezeButton() {
     const button = $("freezeButton");
     const frozen = state.freeze.rows > 0 || state.freeze.cols > 0;
@@ -1702,7 +1748,7 @@
     for (const address of state.cellKeys) {
       const coordinate = XLSX.utils.decode_cell(address);
       if (coordinate.c !== c || coordinate.r >= state.rowCount) continue;
-      const value = cellText(state.sheet[address]);
+      const value = displayText(state.sheet[address]);
       if (!value) continue;
       for (const line of value.replace(/\t/g, " ").split(/\r\n|\r|\n/))
         width = Math.max(
@@ -1757,7 +1803,7 @@
     document.body.append(probe);
     let height = state.rowHeight;
     for (let c = 0; c < state.colCount; c++) {
-      const value = cellText(state.sheet[`${columnName(c)}${r + 1}`]);
+      const value = displayText(state.sheet[`${columnName(c)}${r + 1}`]);
       if (!value) continue;
       probe.style.width = `${state.baseColumnWidths[c] || state.columnWidths[c]}px`;
       probe.textContent = value;
@@ -1784,7 +1830,7 @@
     for (let r = bounds.firstRow; r <= bounds.lastRow; r++) {
       const values = [];
       for (let c = bounds.firstCol; c <= bounds.lastCol; c++) {
-        const value = cellText(state.sheet[`${columnName(c)}${r + 1}`]);
+        const value = displayText(state.sheet[`${columnName(c)}${r + 1}`]);
         values.push(
           /[\t\r\n"]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value,
         );
@@ -1888,7 +1934,7 @@
         const coordinate = XLSX.utils.decode_cell(address);
         if (coordinate.r >= MAX_ROWS || coordinate.c >= MAX_COLS) continue;
         if (
-          cellText(state.sheet[address])
+          displayText(state.sheet[address])
             .toLocaleLowerCase()
             .includes(state.query)
         ) {
@@ -2193,6 +2239,11 @@
       elements.search.select();
       return;
     }
+    if (!typing && !event.shiftKey && event.code === "Backquote") {
+      event.preventDefault();
+      toggleShowFormulas();
+      return;
+    }
     if (key !== "a" || event.shiftKey || typing) return;
     event.preventDefault();
     selectAll();
@@ -2211,6 +2262,7 @@
   $("searchPrev").addEventListener("click", () => moveMatch(-1));
   $("searchNext").addEventListener("click", () => moveMatch(1));
   $("freezeButton").addEventListener("click", toggleFreeze);
+  $("formulaButton").addEventListener("click", toggleShowFormulas);
   $("hiddenButton").addEventListener("click", toggleRevealHidden);
   $("gotoButton").addEventListener("click", openGoto);
   $("gotoCancel").addEventListener("click", () => $("gotoDialog").close());

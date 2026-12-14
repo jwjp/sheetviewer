@@ -169,6 +169,15 @@
             <span class="toolbar-divider"></span>
             <div class="toolbar-stat" id="dimensionText"></div>
             <div class="toolbar-spacer"></div>
+            <button
+              class="button button-quiet freeze-button"
+              id="freezeButton"
+              type="button"
+              aria-pressed="false"
+              title="Freeze rows above and columns to the left of the selected cell"
+            >
+              Freeze
+            </button>
             <div class="search-box">
               <svg viewBox="0 0 24 24" aria-hidden="true">
                 <circle cx="10.8" cy="10.8" r="6.8" />
@@ -219,7 +228,7 @@
             class="grid-viewport"
             id="gridViewport"
             tabindex="0"
-            aria-label="Spreadsheet grid. Click or drag column and row headings to select their data, or press Control A to select all data. Drag to select cells, use Shift and arrow keys to extend a selection, and press Control C to copy. Drag a heading divider to resize it or double-click to fit contents."
+            aria-label="Spreadsheet grid. Click or drag column and row headings to select their data, or press Control A to select all data. Drag to select cells, use Shift and arrow keys to extend a selection, and press Control C to copy. Drag a heading divider to resize it or double-click to fit contents. Frozen panes stay visible while scrolling."
           >
             <div class="grid-inner" id="gridInner"></div>
           </div>
@@ -231,7 +240,10 @@
               role="tablist"
               aria-label="Choose a sheet"
             ></div>
-            <div class="footer-count" id="footerCount"></div>
+            <div class="footer-meta">
+              <div class="selection-stats hidden" id="selectionStats"></div>
+              <div class="footer-count" id="footerCount"></div>
+            </div>
           </div>
         </section>
       </main>

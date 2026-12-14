@@ -444,5 +444,56 @@
     return { sheets, rowStyles, columnStyles, richText, conditionalRules, defaultStyle: styles[0] || {} };
   }
 
-  window.CellStyles = { extract, conditionalFormats };
+  // SheetJS does not expose worksheet panes. Read frozen splits from the sheet XML.
+  function freezePanes(workbook) {
+    try {
+      const files = workbook?.files || {};
+      const book = parse(files, "xl/workbook.xml");
+      if (!book) return [];
+      const rels = parse(files, "xl/_rels/workbook.xml.rels");
+      const paths = new Map();
+      for (const relation of rels?.getElementsByTagNameNS(PKG_REL, "Relationship") || []) {
+        if (relation.getAttribute("TargetMode") === "External") continue;
+        paths.set(relation.getAttribute("Id"), resolve("xl/workbook.xml", relation.getAttribute("Target")));
+      }
+      const sheetNodes = book.getElementsByTagNameNS(MAIN, "sheet");
+      return (workbook.SheetNames || []).map((_, index) => {
+        const id = sheetNodes[index]?.getAttributeNS(REL, "id");
+        const path = paths.get(id) || `xl/worksheets/sheet${index + 1}.xml`;
+        const xml = parse(files, path);
+        const views = xml?.getElementsByTagNameNS(MAIN, "sheetView") || [];
+        let pane = null;
+        for (const view of views) {
+          const candidate = child(view, "pane");
+          if (!candidate) continue;
+          pane = candidate;
+          if (view.getAttribute("tabSelected") === "1") break;
+        }
+        if (!pane) return null;
+        const mode = pane.getAttribute("state");
+        if (mode !== "frozen" && mode !== "frozenSplit") return null;
+        const cols = Math.max(0, Math.round(Number(pane.getAttribute("xSplit")) || 0));
+        const rows = Math.max(0, Math.round(Number(pane.getAttribute("ySplit")) || 0));
+        if (!rows && !cols) return null;
+        let topRow = rows;
+        let topCol = cols;
+        const topLeft = pane.getAttribute("topLeftCell");
+        if (topLeft) {
+          try {
+            const cell = XLSX.utils.decode_cell(topLeft);
+            if (Number.isFinite(cell.r) && cell.r >= rows) topRow = cell.r;
+            if (Number.isFinite(cell.c) && cell.c >= cols) topCol = cell.c;
+          } catch {
+            // Keep the split origin when topLeftCell is not a cell address.
+          }
+        }
+        return { rows, cols, topRow, topCol };
+      });
+    } catch (error) {
+      console.warn("Failed to read frozen panes:", error);
+      return [];
+    }
+  }
+
+  window.CellStyles = { extract, conditionalFormats, freezePanes };
 })();

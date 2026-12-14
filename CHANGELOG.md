@@ -2,6 +2,12 @@
 
 **English** | [한국어](CHANGELOG.ko.md)
 
+## 0.1.17 — Selection statistics and frozen panes
+
+- Show the count, sum, and average of a multi-cell selection in the sheet footer.
+- Keep frozen panes from XLSX, XLSM, and HanCell files visible while scrolling.
+- Freeze or unfreeze rows and columns from the toolbar without changing the file.
+
 ## 0.1.16 — Sheet search shortcuts
 
 - Send Ctrl+F to Find in sheet instead of the WebView find bar.

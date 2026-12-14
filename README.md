@@ -31,13 +31,15 @@ We audited 95 valid `.cell` documents in a HanCell 2016 folder. Every document's
 - View embedded images and drawing text by sheet in HanCell documents
 - Show XLSX/XLSM cell formatting: number formats, rich text, fonts, colors, patterned and gradient fills, borders, alignment, merged cells, row/column sizes, and common conditional formatting; show solid fills in HanCell files
 - Search cell values and move between matches
+- Show the count, sum, and average of a selected range
+- Keep frozen panes visible while scrolling, or freeze the rows above and columns to the left of the selected cell
 - Scroll large sheets with virtualized rows
 - Detect common CSV delimiters and Korean text encodings
 - Use the web version without installing anything, or use the Windows app offline
 - Open a supported file from Windows Explorer with Sheetview
 - Download verified app updates automatically and install them from the app
 
-Files are limited to 30 MB, and the viewer displays up to the first 100,000 rows and 200 columns. Formulas are not recalculated; the viewer displays values saved in the file. Charts show a placeholder instead of a rendered graph. Complex formula-based conditional formatting, textless shapes, pivot tables, print layout, and exact Excel rendering are not supported. Pattern fills and conditional icon sets are approximations. Formatting in XLS, XLSB, ODS, and HanCell files depends on what the bundled parser exposes; HanCell layout remains simplified. Macros are never executed.
+Files are limited to 30 MB, and the viewer displays up to the first 100,000 rows and 200 columns. Formulas are not recalculated; the viewer displays values saved in the file. Selection statistics use those stored numbers. Frozen panes saved in XLSX, XLSM, and HanCell files stay fixed while scrolling, and Freeze pins panes for the current session without changing the file. Up to 80 rows and 40 columns stay frozen. Charts show a placeholder instead of a rendered graph. Complex formula-based conditional formatting, textless shapes, pivot tables, print layout, and exact Excel rendering are not supported. Pattern fills and conditional icon sets are approximations. Formatting in XLS, XLSB, ODS, and HanCell files depends on what the bundled parser exposes; HanCell layout remains simplified. Macros are never executed.
 
 Copying is limited to 500,000 cells at a time because clipboard text must be assembled synchronously; larger ranges could freeze the app or use excessive memory. Selection itself is not limited to 500,000 cells. Copy smaller ranges in multiple passes when needed. Clipboard output contains displayed values and positions, not cell formatting.
 

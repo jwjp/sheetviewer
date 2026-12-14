@@ -13,6 +13,8 @@
   const MAX_FILE_BYTES = 30 * 1024 * 1024;
   // Clipboard data is built synchronously, so very large ranges can freeze the view.
   const MAX_COPY_CELLS = 500000;
+  const MAX_FROZEN_ROWS = 80;
+  const MAX_FROZEN_COLS = 40;
   const ACCEPTED = new Set([
     "csv",
     "tsv",
@@ -78,6 +80,11 @@
     richTextBySheet: [],
     conditionalRulesBySheet: [],
     defaultCellStyle: {},
+    statCells: [],
+    freeze: { rows: 0, cols: 0, rowStart: 0, colStart: 0, topRow: 0, topCol: 0 },
+    freezeBySheet: [],
+    baseRowHeights: [],
+    baseColumnWidths: [],
   };
   let toastTimer = 0;
   let dragDepth = 0;
@@ -164,6 +171,154 @@
       else high = middle;
     }
     return low;
+  }
+
+  function emptyFreeze() {
+    return { rows: 0, cols: 0, rowStart: 0, colStart: 0, topRow: 0, topCol: 0 };
+  }
+
+  function isFrozenRow(r) {
+    return r >= state.freeze.rowStart && r < state.freeze.rowStart + state.freeze.rows;
+  }
+
+  function isFrozenCol(c) {
+    return c >= state.freeze.colStart && c < state.freeze.colStart + state.freeze.cols;
+  }
+
+  function frozenRowHeight() {
+    let height = 0;
+    for (let i = 0; i < state.freeze.rows; i++)
+      height += state.rowHeights[state.freeze.rowStart + i] || 0;
+    return height;
+  }
+
+  function frozenColWidth() {
+    let width = 0;
+    for (let i = 0; i < state.freeze.cols; i++)
+      width += state.columnWidths[state.freeze.colStart + i] || 0;
+    return width;
+  }
+
+  function normalizeFreeze(pane) {
+    if (!pane) return emptyFreeze();
+    let rows = Math.max(0, Math.round(Number(pane.rows) || 0));
+    let cols = Math.max(0, Math.round(Number(pane.cols) || 0));
+    if (!rows && !cols) return emptyFreeze();
+    let topRow = rows ? Math.max(rows, Math.round(Number(pane.topRow ?? pane.rows) || rows)) : 0;
+    let topCol = cols ? Math.max(cols, Math.round(Number(pane.topCol ?? pane.cols) || cols)) : 0;
+    topRow = Math.min(state.rowCount, Math.max(0, topRow));
+    topCol = Math.min(state.colCount, Math.max(0, topCol));
+    rows = Math.min(rows, topRow, MAX_FROZEN_ROWS);
+    cols = Math.min(cols, topCol, MAX_FROZEN_COLS);
+    if (!rows && !cols) return emptyFreeze();
+    const rowStart = rows ? topRow - rows : 0;
+    const colStart = cols ? topCol - cols : 0;
+    if (rowStart < 0 || colStart < 0) return emptyFreeze();
+    return {
+      rows,
+      cols,
+      rowStart,
+      colStart,
+      topRow: rowStart + rows,
+      topCol: colStart + cols,
+    };
+  }
+
+  function applyFreezeLayout(pane) {
+    state.freeze = normalizeFreeze(pane);
+    state.rowHeights = state.baseRowHeights.slice();
+    state.columnWidths = state.baseColumnWidths.slice();
+    // A freeze made after scrolling hides the rows and columns above that window.
+    for (let r = 0; r < state.freeze.rowStart; r++) state.rowHeights[r] = 0;
+    for (let c = 0; c < state.freeze.colStart; c++) state.columnWidths[c] = 0;
+    state.rowOffsets = [state.rowHeight];
+    for (const height of state.rowHeights)
+      state.rowOffsets.push(state.rowOffsets.at(-1) + height);
+    rebuildColumnOffsets();
+  }
+
+  function firstVisibleIndex(sizes) {
+    const index = sizes.findIndex((size) => size > 0);
+    return index < 0 ? 0 : index;
+  }
+
+  function moveIndex(index, delta, limit, hidden) {
+    if (!delta) return index;
+    let next = index + delta;
+    while (next >= 0 && next < limit && hidden(next)) next += delta;
+    if (next < 0 || next >= limit || hidden(next)) return index;
+    return next;
+  }
+
+  function positionFreezeStrip() {
+    const strip = elements.gridInner.querySelector(".freeze-strip");
+    if (!strip || !state.freeze.rows) return;
+    // Move the strip with scrollTop instead of a transform so sticky columns
+    // inside it still stick to the viewport.
+    strip.style.top = `${elements.gridViewport.scrollTop + state.rowOffsets[0]}px`;
+  }
+
+  function positionFrozenMerges() {
+    const dx = elements.gridViewport.scrollLeft;
+    for (const merge of elements.gridInner.querySelectorAll(".grid-merge.frozen-col"))
+      merge.style.left = `${Number(merge.dataset.left) + dx}px`;
+  }
+
+  function layoutFreezeStrip() {
+    const strip = elements.gridInner.querySelector(".freeze-strip");
+    if (!strip) return;
+    let offset = 0;
+    const start = state.freeze.rowStart;
+    for (let i = 0; i < state.freeze.rows; i++) {
+      const index = start + i;
+      const row = strip.querySelector(`.grid-row[data-row="${index}"]`);
+      const height = state.rowHeights[index];
+      if (row) {
+        row.style.top = `${offset}px`;
+        row.style.setProperty("--row-height", `${height}px`);
+      }
+      offset += height;
+    }
+    strip.style.top = `${state.rowOffsets[start]}px`;
+    strip.style.height = `${offset}px`;
+    strip.style.width = `${gridWidth()}px`;
+    positionFreezeStrip();
+  }
+
+  function syncFrozenColumnOffsets() {
+    if (!state.freeze.cols) return;
+    for (let c = state.freeze.colStart; c < state.freeze.colStart + state.freeze.cols; c++) {
+      const left = `${state.columnOffsets[c]}px`;
+      for (const element of elements.gridInner.querySelectorAll(
+        `.frozen-col[data-col="${c}"]:not(.grid-merge)`,
+      ))
+        element.style.left = left;
+    }
+    positionFrozenMerges();
+  }
+
+  function scrollCellIntoView(r, c) {
+    const viewport = elements.gridViewport;
+    const top = state.rowOffsets[r];
+    const height = state.rowHeights[r];
+    const left = state.columnOffsets[c];
+    const width = state.columnWidths[c];
+    if (!isFrozenRow(r) && height > 0) {
+      const chromeTop = state.rowOffsets[0] + frozenRowHeight();
+      const visibleTop = viewport.scrollTop + chromeTop;
+      const visibleBottom = viewport.scrollTop + viewport.clientHeight;
+      if (top < visibleTop) viewport.scrollTop = Math.max(0, top - chromeTop);
+      else if (top + height > visibleBottom)
+        viewport.scrollTop = top + height - viewport.clientHeight;
+    }
+    if (!isFrozenCol(c) && width > 0) {
+      const chromeLeft = ROW_LABEL_WIDTH + frozenColWidth();
+      const visibleLeft = viewport.scrollLeft + chromeLeft;
+      const visibleRight = viewport.scrollLeft + viewport.clientWidth;
+      if (left < visibleLeft) viewport.scrollLeft = Math.max(0, left - chromeLeft);
+      else if (left + width > visibleRight)
+        viewport.scrollLeft = left + width - viewport.clientWidth;
+    }
   }
 
   function cellText(cell) {
@@ -289,6 +444,7 @@
       state.richTextBySheet = cellStyles?.richText || [];
       state.conditionalRulesBySheet = cellStyles?.conditionalRules || [];
       state.defaultCellStyle = cellStyles?.defaultStyle || {};
+      state.freezeBySheet = window.CellStyles.freezePanes(workbook);
       state.file = file;
       state.workbook = workbook;
       state.activeIndex = 0;
@@ -341,13 +497,20 @@
     state.cellKeys = Object.keys(state.sheet).filter((key) => key[0] !== "!");
     state.valueCellCount = 0;
     state.filledCellCount = 0;
+    state.statCells = [];
     let maxRow = -1,
       maxCol = -1;
     for (const key of state.cellKeys) {
       const address = XLSX.utils.decode_cell(key);
       maxRow = Math.max(maxRow, address.r);
       maxCol = Math.max(maxCol, address.c);
-      if (cellText(state.sheet[key])) state.valueCellCount++;
+      const text = cellText(state.sheet[key]);
+      if (text) {
+        state.valueCellCount++;
+        const cell = state.sheet[key];
+        const number = cell?.t === "n" && Number.isFinite(Number(cell.v)) ? Number(cell.v) : null;
+        state.statCells.push({ r: address.r, c: address.c, number });
+      }
       const formatting = formattingAt(key, address.r, address.c, state.sheet[key]);
       if (cellFillColor(state.sheet[key]) || formatting?.backgroundColor ||
           (formatting?.backgroundPattern && formatting.backgroundPattern !== "none") ||
@@ -411,12 +574,15 @@
       state.rowHeights[r] = Math.min(MAX_ROW_HEIGHT,
         Math.max(state.rowHeights[r], Math.ceil(lines * size * 1.4 + 12)));
     }
-    state.rowOffsets = [state.rowHeight];
-    for (const height of state.rowHeights)
-      state.rowOffsets.push(state.rowOffsets.at(-1) + height);
-    rebuildColumnOffsets();
-    state.selected = { r: 0, c: 0 };
-    state.selectionAnchor = { r: 0, c: 0 };
+    state.baseRowHeights = state.rowHeights.slice();
+    state.baseColumnWidths = state.columnWidths.slice();
+    applyFreezeLayout(state.freezeBySheet[index]);
+    const origin = {
+      r: firstVisibleIndex(state.rowHeights),
+      c: firstVisibleIndex(state.columnWidths),
+    };
+    state.selected = origin;
+    state.selectionAnchor = { ...origin };
     state.selectionScope = "cells";
     state.matches = [];
     state.matchIndex = -1;
@@ -435,6 +601,7 @@
     elements.gridViewport.scrollTop = 0;
     elements.gridViewport.scrollLeft = 0;
     updateSelectionBar();
+    updateFreezeButton();
     renderRows();
     if (state.actualRows > MAX_ROWS || state.actualCols > MAX_COLS) {
       showToast(
@@ -532,10 +699,17 @@
     });
     header.append(corner);
     for (let c = 0; c < state.colCount; c++) {
+      if (state.columnWidths[c] === 0) continue;
       const label = document.createElement("div");
       label.className = "grid-column";
       label.style.width = `${state.columnWidths[c]}px`;
       label.dataset.col = String(c);
+      if (isFrozenCol(c)) {
+        label.classList.add("frozen-col");
+        label.style.left = `${state.columnOffsets[c]}px`;
+        if (c === state.freeze.colStart + state.freeze.cols - 1)
+          label.classList.add("frozen-edge");
+      }
       label.title = `Select column ${columnName(c)}; drag to select more columns`;
       label.append(document.createTextNode(columnName(c)));
       label.addEventListener("pointerdown", (event) => {
@@ -640,9 +814,122 @@
     return element;
   }
 
+  function buildGridRow(r, top, matchSet, bounds, covered) {
+    const row = document.createElement("div");
+    row.className = "grid-row";
+    row.dataset.row = String(r);
+    row.style.top = `${top}px`;
+    row.style.setProperty("--row-height", `${state.rowHeights[r]}px`);
+    row.style.width = `${gridWidth()}px`;
+    const number = document.createElement("div");
+    number.className = "grid-row-number";
+    number.textContent = String(r + 1);
+    number.title = `Select row ${r + 1}; drag to select more rows`;
+    if ((state.selectionScope === "rows" || state.selectionScope === "all") &&
+        r >= bounds.firstRow && r <= bounds.lastRow)
+      number.classList.add("selected");
+    number.addEventListener("pointerdown", (event) => {
+      if (event.button !== 0 || event.target !== number) return;
+      event.preventDefault();
+      event.stopPropagation();
+      selectRow(r);
+      headerSelectionDrag = {
+        kind: "rows",
+        anchor: r,
+        pointerId: event.pointerId,
+      };
+    });
+    const handle = document.createElement("div");
+    handle.className = "row-resize-handle";
+    handle.title = `Drag to resize row ${r + 1}; double-click to fit contents`;
+    handle.addEventListener("pointerdown", (event) => startRowResize(event, r));
+    handle.addEventListener("dblclick", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      finishPointerInteraction();
+      autoFitRow(r);
+    });
+    number.append(handle);
+    row.append(number);
+    const frozenEdge = state.freeze.cols ? state.freeze.colStart + state.freeze.cols - 1 : -1;
+    for (let c = 0; c < state.colCount; c++) {
+      if (state.columnWidths[c] === 0) continue;
+      const element = createGridCell(r, c, matchSet, bounds);
+      if (covered.has(`${r}:${c}`)) element.classList.add("merge-covered");
+      if (isFrozenCol(c)) {
+        element.classList.add("frozen-col");
+        element.style.left = `${state.columnOffsets[c]}px`;
+        if (c === frozenEdge) element.classList.add("frozen-edge");
+      }
+      row.append(element);
+    }
+    return row;
+  }
+
+  function coverMerges(merges, rowStart, rowEnd) {
+    const covered = new Set();
+    for (const merge of merges) {
+      if (merge.e.r < rowStart || merge.s.r >= rowEnd || merge.s.c >= state.colCount) continue;
+      for (let r = Math.max(rowStart, merge.s.r); r <= Math.min(rowEnd - 1, merge.e.r); r++) {
+        if (state.rowHeights[r] === 0) continue;
+        for (let c = merge.s.c; c <= Math.min(state.colCount - 1, merge.e.c); c++) {
+          if (state.columnWidths[c] === 0) continue;
+          covered.add(`${r}:${c}`);
+        }
+      }
+    }
+    return covered;
+  }
+
+  function appendMergeSlice(parent, merge, matchSet, bounds, r1, r2, c1, c2, topOrigin, pinX, showValue) {
+    const left = state.columnOffsets[c1];
+    const right = state.columnOffsets[Math.min(c2 + 1, state.colCount)] ?? left;
+    const top = state.rowOffsets[r1] - topOrigin;
+    const bottom = state.rowOffsets[Math.min(r2 + 1, state.rowCount)] - topOrigin;
+    if (!(right > left) || !(bottom > top)) return;
+    const overlay = createGridCell(merge.s.r, merge.s.c, matchSet, bounds);
+    // A merge that crosses a frozen column is drawn as separate slices.
+    // Only the left slice keeps the value, so the text is not repeated.
+    if (!showValue) overlay.querySelector(".cell-content").replaceChildren();
+    overlay.classList.add("grid-merge");
+    overlay.style.left = `${left}px`;
+    overlay.style.top = `${top}px`;
+    overlay.style.width = `${right - left}px`;
+    overlay.style.height = `${bottom - top}px`;
+    if (pinX) {
+      overlay.classList.add("frozen-col");
+      overlay.dataset.left = String(left);
+    }
+    parent.append(overlay);
+  }
+
+  function renderMergeRange(parent, merges, matchSet, bounds, rowStart, rowEnd, topOrigin, clipRows) {
+    const colEnd = state.freeze.colStart + state.freeze.cols;
+    for (const merge of merges) {
+      if (merge.e.r < rowStart || merge.s.r >= rowEnd || merge.s.c >= state.colCount) continue;
+      const r1 = clipRows ? Math.max(merge.s.r, rowStart) : merge.s.r;
+      const r2 = clipRows ? Math.min(merge.e.r, rowEnd - 1) : merge.e.r;
+      const slices = [];
+      if (state.freeze.cols && merge.e.c >= state.freeze.colStart && merge.s.c < colEnd) {
+        slices.push({
+          pin: true,
+          c1: Math.max(merge.s.c, state.freeze.colStart),
+          c2: Math.min(merge.e.c, colEnd - 1),
+        });
+      }
+      const bodyCol = state.freeze.cols ? Math.max(merge.s.c, colEnd) : merge.s.c;
+      if (bodyCol <= Math.min(merge.e.c, state.colCount - 1))
+        slices.push({ pin: false, c1: bodyCol, c2: Math.min(merge.e.c, state.colCount - 1) });
+      slices.forEach((slice, index) =>
+        appendMergeSlice(
+          parent, merge, matchSet, bounds, r1, r2, slice.c1, slice.c2, topOrigin, slice.pin, index === 0,
+        ));
+    }
+  }
+
   function renderRows() {
     elements.gridInner
-      .querySelectorAll(".grid-row, .grid-merge")
+      .querySelectorAll(".freeze-strip, .grid-row, .grid-merge")
       .forEach((row) => row.remove());
     const viewport = elements.gridViewport;
     const first = Math.max(0, rowAtOffset(viewport.scrollTop) - 8);
@@ -650,74 +937,43 @@
       state.rowCount,
       rowAtOffset(viewport.scrollTop + viewport.clientHeight) + 9,
     );
-    const fragment = document.createDocumentFragment();
     const matchSet = new Set(state.matches.map((entry) => entry.address));
     const bounds = selectionBounds();
-    const covered = new Set();
-    const visibleMerges = [];
-    for (const merge of state.sheet["!merges"] || []) {
-      if (merge.s.r >= last || merge.e.r < first || merge.s.c >= state.colCount) continue;
-      visibleMerges.push(merge);
-      for (let r = Math.max(first, merge.s.r); r <= Math.min(last - 1, merge.e.r); r++)
-        for (let c = merge.s.c; c <= Math.min(state.colCount - 1, merge.e.c); c++)
-          covered.add(`${r}:${c}`);
-    }
-    for (let r = first; r < last; r++) {
-      const row = document.createElement("div");
-      row.className = "grid-row";
-      row.dataset.row = String(r);
-      row.style.top = `${state.rowOffsets[r]}px`;
-      row.style.setProperty("--row-height", `${state.rowHeights[r]}px`);
-      row.style.width = `${gridWidth()}px`;
-      const number = document.createElement("div");
-      number.className = "grid-row-number";
-      number.textContent = String(r + 1);
-      number.title = `Select row ${r + 1}; drag to select more rows`;
-      if ((state.selectionScope === "rows" || state.selectionScope === "all") &&
-          r >= bounds.firstRow && r <= bounds.lastRow)
-        number.classList.add("selected");
-      number.addEventListener("pointerdown", (event) => {
-        if (event.button !== 0 || event.target !== number) return;
-        event.preventDefault();
-        event.stopPropagation();
-        selectRow(r);
-        headerSelectionDrag = {
-          kind: "rows",
-          anchor: r,
-          pointerId: event.pointerId,
-        };
-      });
-      const handle = document.createElement("div");
-      handle.className = "row-resize-handle";
-      handle.title = `Drag to resize row ${r + 1}; double-click to fit contents`;
-      handle.addEventListener("pointerdown", (event) => startRowResize(event, r));
-      handle.addEventListener("dblclick", (event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        finishPointerInteraction();
-        autoFitRow(r);
-      });
-      number.append(handle);
-      row.append(number);
-      for (let c = 0; c < state.colCount; c++) {
-        const element = createGridCell(r, c, matchSet, bounds);
-        if (covered.has(`${r}:${c}`)) element.classList.add("merge-covered");
-        row.append(element);
+    const merges = state.sheet["!merges"] || [];
+    const fragment = document.createDocumentFragment();
+    const freezeEnd = state.freeze.rowStart + state.freeze.rows;
+    if (state.freeze.rows) {
+      const strip = document.createElement("div");
+      strip.className = "freeze-strip";
+      const covered = coverMerges(merges, state.freeze.rowStart, freezeEnd);
+      let offset = 0;
+      for (let r = state.freeze.rowStart; r < freezeEnd; r++) {
+        if (state.rowHeights[r] === 0) continue;
+        strip.append(buildGridRow(r, offset, matchSet, bounds, covered));
+        offset += state.rowHeights[r];
       }
-      fragment.append(row);
+      strip.style.top = `${state.rowOffsets[state.freeze.rowStart]}px`;
+      strip.style.height = `${offset}px`;
+      strip.style.width = `${gridWidth()}px`;
+      renderMergeRange(
+        strip, merges, matchSet, bounds, state.freeze.rowStart, freezeEnd,
+        state.rowOffsets[state.freeze.rowStart], true,
+      );
+      fragment.append(strip);
+    }
+    const covered = coverMerges(merges, first, last);
+    for (let r = first; r < last; r++) {
+      if (state.rowHeights[r] === 0 || isFrozenRow(r)) continue;
+      fragment.append(buildGridRow(r, state.rowOffsets[r], matchSet, bounds, covered));
     }
     elements.gridInner.append(fragment);
-    const mergeFragment = document.createDocumentFragment();
-    for (const merge of visibleMerges) {
-      const overlay = createGridCell(merge.s.r, merge.s.c, matchSet, bounds);
-      overlay.classList.add("grid-merge");
-      overlay.style.left = `${state.columnOffsets[merge.s.c]}px`;
-      overlay.style.top = `${state.rowOffsets[merge.s.r]}px`;
-      overlay.style.width = `${state.columnOffsets[Math.min(merge.e.c + 1, state.colCount)] - state.columnOffsets[merge.s.c]}px`;
-      overlay.style.height = `${state.rowOffsets[Math.min(merge.e.r + 1, state.rowCount)] - state.rowOffsets[merge.s.r]}px`;
-      mergeFragment.append(overlay);
-    }
-    elements.gridInner.append(mergeFragment);
+    const mergeHost = document.createDocumentFragment();
+    renderMergeRange(mergeHost, merges.filter((merge) =>
+      !(state.freeze.rows && merge.s.r >= state.freeze.rowStart && merge.e.r < freezeEnd) &&
+      merge.e.r >= first && merge.s.r < last), matchSet, bounds, first, last, 0, false);
+    elements.gridInner.append(mergeHost);
+    positionFreezeStrip();
+    positionFrozenMerges();
     for (const element of elements.gridInner.querySelectorAll(".shrink-fit:not(.merge-covered)")) {
       const content = element.querySelector(".cell-content");
       const computed = getComputedStyle(element);
@@ -742,6 +998,58 @@
     });
   }
 
+  function formatStatNumber(value) {
+    const abs = Math.abs(value);
+    if (abs !== 0 && (abs >= 1e15 || abs < 1e-6)) {
+      return value.toLocaleString("en-US", {
+        maximumSignificantDigits: 6,
+        notation: "scientific",
+      });
+    }
+    return value.toLocaleString("en-US", { maximumFractionDigits: 6 });
+  }
+
+  function updateSelectionStats() {
+    const container = $("selectionStats");
+    const bounds = selectionBounds();
+    const span = (bounds.lastRow - bounds.firstRow + 1) *
+      (bounds.lastCol - bounds.firstCol + 1);
+    if (!state.sheet || span <= 1) {
+      container.replaceChildren();
+      container.classList.add("hidden");
+      container.title = "";
+      return;
+    }
+    let count = 0;
+    let numeric = 0;
+    let sum = 0;
+    for (const entry of state.statCells) {
+      if (entry.r < bounds.firstRow || entry.r > bounds.lastRow ||
+          entry.c < bounds.firstCol || entry.c > bounds.lastCol) continue;
+      count++;
+      if (entry.number != null) {
+        numeric++;
+        sum += entry.number;
+      }
+    }
+    const items = [];
+    if (numeric) items.push(["Average", formatStatNumber(sum / numeric)]);
+    items.push(["Count", count.toLocaleString("en-US")]);
+    if (numeric) items.push(["Sum", formatStatNumber(sum)]);
+    container.classList.remove("hidden");
+    container.replaceChildren();
+    for (const [label, value] of items) {
+      const item = document.createElement("span");
+      const name = document.createElement("span");
+      name.textContent = label;
+      const number = document.createElement("b");
+      number.textContent = value;
+      item.append(name, " ", number);
+      container.append(item);
+    }
+    container.title = items.map(([label, value]) => `${label} ${value}`).join(", ");
+  }
+
   function updateSelectionBar() {
     const address = `${columnName(state.selected.c)}${state.selected.r + 1}`;
     const cell = state.sheet?.[address];
@@ -752,6 +1060,43 @@
     $("cellAddress").textContent = selectionAddress;
     $("cellAddress").title = selectionAddress;
     $("cellValue").textContent = cell?.f ? `=${cell.f}` : cellText(cell);
+    updateSelectionStats();
+  }
+
+  function updateFreezeButton() {
+    const button = $("freezeButton");
+    const frozen = state.freeze.rows > 0 || state.freeze.cols > 0;
+    button.textContent = frozen ? "Unfreeze" : "Freeze";
+    button.title = frozen
+      ? "Unfreeze panes"
+      : "Freeze rows above and columns to the left of the selected cell";
+    button.setAttribute("aria-pressed", String(frozen));
+  }
+
+  function toggleFreeze() {
+    if (!state.sheet) return;
+    if (state.freeze.rows || state.freeze.cols) {
+      state.freezeBySheet[state.activeIndex] = null;
+      applyFreezeLayout(null);
+    } else if (state.selected.r === 0 && state.selected.c === 0) {
+      showToast("Select a cell below or to the right of the rows and columns to freeze.");
+      return;
+    } else {
+      const pane = {
+        rows: state.selected.r,
+        cols: state.selected.c,
+        topRow: state.selected.r,
+        topCol: state.selected.c,
+      };
+      state.freezeBySheet[state.activeIndex] = pane;
+      applyFreezeLayout(pane);
+    }
+    renderGridStructure();
+    renderRows();
+    updateFreezeButton();
+    updateSelectionBar();
+    scrollCellIntoView(state.selected.r, state.selected.c);
+    elements.gridViewport.focus({ preventScroll: true });
   }
 
   function syncSelectionClasses() {
@@ -846,21 +1191,7 @@
     state.selectionScope = "cells";
     updateSelectionBar();
     syncSelectionClasses();
-    if (scroll) {
-      const vp = elements.gridViewport;
-      const top = state.rowOffsets[state.selected.r];
-      const height = state.rowHeights[state.selected.r];
-      const left = state.columnOffsets[state.selected.c];
-      const width = state.columnWidths[state.selected.c];
-      if (top < vp.scrollTop + state.rowHeight)
-        vp.scrollTop = Math.max(0, top - state.rowHeight * 2);
-      else if (top + height > vp.scrollTop + vp.clientHeight)
-        vp.scrollTop = top + height - vp.clientHeight;
-      if (left < vp.scrollLeft + ROW_LABEL_WIDTH)
-        vp.scrollLeft = Math.max(0, left - ROW_LABEL_WIDTH);
-      else if (left + width > vp.scrollLeft + vp.clientWidth)
-        vp.scrollLeft = left + width - vp.clientWidth;
-    }
+    if (scroll) scrollCellIntoView(state.selected.r, state.selected.c);
     if (scroll) scheduleRender();
   }
 
@@ -869,12 +1200,15 @@
       MIN_COL_WIDTH,
       Math.min(MAX_COL_WIDTH, Math.round(width)),
     );
+    state.baseColumnWidths[c] = state.columnWidths[c];
     rebuildColumnOffsets();
     const totalWidth = `${gridWidth()}px`;
     elements.gridInner.style.width = totalWidth;
     elements.gridInner.querySelector(".grid-header").style.width = totalWidth;
     for (const row of elements.gridInner.querySelectorAll(".grid-row"))
       row.style.width = totalWidth;
+    layoutFreezeStrip();
+    syncFrozenColumnOffsets();
     const columnWidth = `${state.columnWidths[c]}px`;
     for (const element of elements.gridInner.querySelectorAll(
       `.grid-column[data-col="${c}"], .grid-cell[data-col="${c}"]`,
@@ -926,14 +1260,17 @@
     const change = next - state.rowHeights[r];
     if (!change) return;
     state.rowHeights[r] = next;
+    state.baseRowHeights[r] = next;
     for (let i = r + 1; i < state.rowOffsets.length; i++)
       state.rowOffsets[i] += change;
     elements.gridInner.style.height = `${gridHeight()}px`;
     for (const row of elements.gridInner.querySelectorAll(".grid-row")) {
+      if (row.closest(".freeze-strip")) continue;
       const index = Number(row.dataset.row);
       if (index >= r) row.style.top = `${state.rowOffsets[index]}px`;
       if (index === r) row.style.setProperty("--row-height", `${next}px`);
     }
+    layoutFreezeStrip();
   }
 
   function startRowResize(event, r) {
@@ -997,37 +1334,87 @@
     showToast(`Copied ${countLabel(cellCount, "cell")}.`, false, 2000);
   }
 
+  function viewportPoint(clientX, clientY) {
+    const rect = elements.gridViewport.getBoundingClientRect();
+    return {
+      x: clientX - rect.left - elements.gridViewport.clientLeft,
+      y: clientY - rect.top - elements.gridViewport.clientTop,
+    };
+  }
+
+  function frozenRowAt(y) {
+    const header = state.rowOffsets[0];
+    const height = frozenRowHeight();
+    if (!height || y < header || y >= header + height) return -1;
+    let cursor = header;
+    let row = state.freeze.rowStart;
+    for (let i = 0; i < state.freeze.rows; i++) {
+      const index = state.freeze.rowStart + i;
+      if (y < cursor + state.rowHeights[index]) return index;
+      cursor += state.rowHeights[index];
+      row = index;
+    }
+    return row;
+  }
+
+  function frozenColAt(x) {
+    const width = frozenColWidth();
+    if (!width || x < ROW_LABEL_WIDTH || x >= ROW_LABEL_WIDTH + width) return -1;
+    let cursor = ROW_LABEL_WIDTH;
+    let col = state.freeze.colStart;
+    for (let i = 0; i < state.freeze.cols; i++) {
+      const index = state.freeze.colStart + i;
+      if (x < cursor + state.columnWidths[index]) return index;
+      cursor += state.columnWidths[index];
+      col = index;
+    }
+    return col;
+  }
+
   function cellAtPoint(clientX, clientY) {
-    const viewport = elements.gridViewport.getBoundingClientRect();
-    const left = viewport.left + elements.gridViewport.clientLeft;
-    const top = viewport.top + elements.gridViewport.clientTop;
-    if (clientX < left + ROW_LABEL_WIDTH ||
-        clientX >= left + elements.gridViewport.clientWidth ||
-        clientY < top + state.rowHeight ||
-        clientY >= top + elements.gridViewport.clientHeight)
+    const viewport = elements.gridViewport;
+    const point = viewportPoint(clientX, clientY);
+    const header = state.rowOffsets[0];
+    if (point.x < ROW_LABEL_WIDTH || point.x >= viewport.clientWidth ||
+        point.y < header || point.y >= viewport.clientHeight)
       return null;
-    const inner = elements.gridInner.getBoundingClientRect();
-    const y = clientY - inner.top;
-    if (y < state.rowOffsets[0] || y >= gridHeight()) return null;
-    const r = rowAtOffset(y);
-    const x = clientX - inner.left;
-    if (r < 0 || r >= state.rowCount || x < ROW_LABEL_WIDTH || x >= gridWidth())
-      return null;
-    let c = 0;
-    while (c < state.colCount && x >= state.columnOffsets[c + 1]) c++;
-    return c < state.colCount ? { r, c } : null;
+    let r = frozenRowAt(point.y);
+    if (r < 0) {
+      const gridY = viewport.scrollTop + point.y;
+      if (gridY < header || gridY >= gridHeight()) return null;
+      r = rowAtOffset(gridY);
+      if (state.rowHeights[r] === 0 || isFrozenRow(r)) return null;
+    }
+    let c = frozenColAt(point.x);
+    if (c < 0) {
+      const gridX = viewport.scrollLeft + point.x;
+      if (gridX < ROW_LABEL_WIDTH || gridX >= gridWidth()) return null;
+      c = 0;
+      while (c < state.colCount && gridX >= state.columnOffsets[c + 1]) c++;
+      if (c >= state.colCount || state.columnWidths[c] === 0 || isFrozenCol(c)) return null;
+    }
+    return { r, c };
   }
 
   function columnAtPoint(clientX) {
-    const x = clientX - elements.gridInner.getBoundingClientRect().left;
+    const point = viewportPoint(clientX, 0);
+    const frozen = frozenColAt(point.x);
+    if (frozen >= 0) return frozen;
+    const gridX = elements.gridViewport.scrollLeft + point.x;
     let c = 0;
-    while (c < state.colCount - 1 && x >= state.columnOffsets[c + 1]) c++;
+    while (c < state.colCount - 1 && gridX >= state.columnOffsets[c + 1]) c++;
+    while (c < state.colCount - 1 && state.columnWidths[c] === 0) c++;
     return c;
   }
 
   function rowAtPoint(clientY) {
-    const y = clientY - elements.gridInner.getBoundingClientRect().top;
-    return Math.max(0, Math.min(state.rowCount - 1, rowAtOffset(y)));
+    const point = viewportPoint(0, clientY);
+    const frozen = frozenRowAt(point.y);
+    if (frozen >= 0) return frozen;
+    const gridY = elements.gridViewport.scrollTop + point.y;
+    let r = Math.max(0, Math.min(state.rowCount - 1, rowAtOffset(gridY)));
+    while (r < state.rowCount - 1 && state.rowHeights[r] === 0) r++;
+    return r;
   }
 
   function runSearch() {
@@ -1082,7 +1469,11 @@
     openFile(event.target.files?.[0]);
     event.target.value = "";
   });
-  elements.gridViewport.addEventListener("scroll", scheduleRender);
+  elements.gridViewport.addEventListener("scroll", () => {
+    positionFreezeStrip();
+    positionFrozenMerges();
+    scheduleRender();
+  });
   elements.gridViewport.addEventListener("pointerdown", (event) => {
     if (!state.sheet || (event.pointerType === "mouse" && event.button !== 0)) return;
     if (!(event.target instanceof Element) || !event.target.closest(".grid-cell"))
@@ -1158,10 +1549,14 @@
       event.preventDefault();
       const [dr, dc] = moves[event.key];
       const merge = mergeForCell(state.selected.r, state.selected.c);
-      const nextRow = merge && dr > 0 ? merge.e.r + 1 :
-        merge && dr < 0 ? merge.s.r - 1 : state.selected.r + dr;
-      const nextCol = merge && dc > 0 ? merge.e.c + 1 :
-        merge && dc < 0 ? merge.s.c - 1 : state.selected.c + dc;
+      const hiddenRow = (index) => state.rowHeights[index] === 0;
+      const hiddenCol = (index) => state.columnWidths[index] === 0;
+      const nextRow = merge && dr
+        ? moveIndex(dr > 0 ? merge.e.r : merge.s.r, dr, state.rowCount, hiddenRow)
+        : moveIndex(state.selected.r, dr, state.rowCount, hiddenRow);
+      const nextCol = merge && dc
+        ? moveIndex(dc > 0 ? merge.e.c : merge.s.c, dc, state.colCount, hiddenCol)
+        : moveIndex(state.selected.c, dc, state.colCount, hiddenCol);
       selectCell(nextRow, nextCol, true, event.shiftKey);
     }
   });
@@ -1199,6 +1594,7 @@
   });
   $("searchPrev").addEventListener("click", () => moveMatch(-1));
   $("searchNext").addEventListener("click", () => moveMatch(1));
+  $("freezeButton").addEventListener("click", toggleFreeze);
 
   document.addEventListener("dragenter", (event) => {
     if (!event.dataTransfer?.types.includes("Files")) return;

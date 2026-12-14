@@ -444,6 +444,75 @@
     return { sheets, rowStyles, columnStyles, richText, conditionalRules, defaultStyle: styles[0] || {} };
   }
 
+  function worksheetPaths(workbook) {
+    const files = workbook?.files || {};
+    const book = parse(files, "xl/workbook.xml");
+    if (!book) return [];
+    const rels = parse(files, "xl/_rels/workbook.xml.rels");
+    const paths = new Map();
+    for (const relation of rels?.getElementsByTagNameNS(PKG_REL, "Relationship") || []) {
+      if (relation.getAttribute("TargetMode") === "External") continue;
+      paths.set(relation.getAttribute("Id"), resolve("xl/workbook.xml", relation.getAttribute("Target")));
+    }
+    const sheetNodes = book.getElementsByTagNameNS(MAIN, "sheet");
+    return (workbook.SheetNames || []).map((_, index) => {
+      const id = sheetNodes[index]?.getAttributeNS(REL, "id");
+      return paths.get(id) || `xl/worksheets/sheet${index + 1}.xml`;
+    });
+  }
+
+  function flagSet(value) {
+    return value === "1" || value === "true";
+  }
+
+  // SheetJS keeps outline levels on rows and columns, but not which summary is
+  // collapsed or whether the summary sits above the detail.
+  function outlines(workbook) {
+    const names = workbook?.SheetNames || [];
+    try {
+      const files = workbook?.files || {};
+      const paths = worksheetPaths(workbook);
+      return names.map((name, index) => {
+        const stored = workbook.Sheets?.[name]?.["!outline"];
+        let above = Boolean(stored?.above);
+        let left = Boolean(stored?.left);
+        const rowCollapsed = [];
+        const colCollapsed = [];
+        const xml = parse(files, paths[index]);
+        if (xml) {
+          const sheetPr = xml.getElementsByTagNameNS(MAIN, "sheetPr")[0];
+          const outline = sheetPr ? child(sheetPr, "outlinePr") : null;
+          if (outline && !stored) {
+            const below = outline.getAttribute("summaryBelow");
+            const right = outline.getAttribute("summaryRight");
+            above = below === "0" || below === "false";
+            left = right === "0" || right === "false";
+          }
+          for (const row of xml.getElementsByTagNameNS(MAIN, "row")) {
+            if (!flagSet(row.getAttribute("collapsed"))) continue;
+            const rowIndex = Number(row.getAttribute("r")) - 1;
+            if (rowIndex >= 0) rowCollapsed.push(rowIndex);
+          }
+          for (const column of xml.getElementsByTagNameNS(MAIN, "col")) {
+            if (!flagSet(column.getAttribute("collapsed"))) continue;
+            const min = Number(column.getAttribute("min")) - 1;
+            const max = Number(column.getAttribute("max")) - 1;
+            if (!Number.isFinite(min) || min < 0) continue;
+            const last = Math.min(
+              Number.isFinite(max) && max >= min ? max : min,
+              min + 16383,
+            );
+            for (let c = min; c <= last; c++) colCollapsed.push(c);
+          }
+        }
+        return { above, left, rowCollapsed, colCollapsed };
+      });
+    } catch (error) {
+      console.warn("Failed to read outlines:", error);
+      return names.map(() => ({ above: false, left: false, rowCollapsed: [], colCollapsed: [] }));
+    }
+  }
+
   // SheetJS does not expose worksheet panes. Read frozen splits from the sheet XML.
   function freezePanes(workbook) {
     try {
@@ -495,5 +564,5 @@
     }
   }
 
-  window.CellStyles = { extract, conditionalFormats, freezePanes };
+  window.CellStyles = { extract, conditionalFormats, freezePanes, outlines };
 })();

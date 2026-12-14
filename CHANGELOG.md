@@ -2,6 +2,12 @@
 
 **English** | [한국어](CHANGELOG.ko.md)
 
+## 0.1.24 — Outline groups
+
+- Expand or collapse row and column groups for this session. The file is not changed.
+- Expanding a group leaves rows and columns that were hidden on their own still hidden. Show hidden still reveals both.
+- Level buttons collapse every group at that level and deeper.
+
 ## 0.1.23 — Workbook search
 
 - Find text on every sheet, starting from the current sheet.

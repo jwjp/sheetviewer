@@ -91,6 +91,18 @@
     naturalColumnWidths: [],
     rowHidden: [],
     colHidden: [],
+    rowLevels: [],
+    colLevels: [],
+    rowGroups: [],
+    colGroups: [],
+    rowGroupCollapsed: [],
+    colGroupCollapsed: [],
+    rowManualHidden: [],
+    colManualHidden: [],
+    rowConcealed: [],
+    colConcealed: [],
+    outlineInfo: [],
+    outlineBySheet: [],
     revealHiddenBySheet: [],
     showFormulasBySheet: [],
     zoom: 1,
@@ -275,12 +287,176 @@
     return { rows, cols };
   }
 
+  function concealedCounts() {
+    let rows = 0;
+    let cols = 0;
+    for (const hidden of state.rowConcealed) if (hidden) rows++;
+    for (const hidden of state.colConcealed) if (hidden) cols++;
+    return { rows, cols };
+  }
+
+  function buildGroups(levels, summaryAfter) {
+    const groups = [];
+    for (let i = 0; i < levels.length; i++) {
+      const level = levels[i] || 0;
+      const neighbor = summaryAfter ? i - 1 : i + 1;
+      if (neighbor < 0 || neighbor >= levels.length) continue;
+      if ((levels[neighbor] || 0) <= level) continue;
+      let start;
+      let end;
+      if (summaryAfter) {
+        end = i - 1;
+        start = end;
+        while (start > 0 && (levels[start - 1] || 0) > level) start--;
+      } else {
+        start = i + 1;
+        end = start;
+        while (end + 1 < levels.length && (levels[end + 1] || 0) > level) end++;
+      }
+      groups.push({ summary: i, start, end, level: level + 1 });
+    }
+    return groups;
+  }
+
+  function groupStartsCollapsed(group, levels, fileHidden, collapsedSummaries) {
+    if (collapsedSummaries) return collapsedSummaries.has(group.summary);
+    const immediate = [];
+    for (let index = group.start; index <= group.end; index++)
+      if ((levels[index] || 0) === group.level) immediate.push(index);
+    if (!immediate.length || !immediate.every((index) => fileHidden[index])) return false;
+    if (fileHidden[group.summary] && (levels[group.summary] || 0) > 0) return false;
+    return true;
+  }
+
+  function coveredByCollapsed(length, groups, collapsed) {
+    const flags = Array(length).fill(false);
+    groups.forEach((group, index) => {
+      if (!collapsed[index]) return;
+      const end = Math.min(group.end, length - 1);
+      for (let cursor = group.start; cursor <= end; cursor++) flags[cursor] = true;
+    });
+    return flags;
+  }
+
+  function manualHiddenFlags(fileHidden, covered) {
+    return fileHidden.map((hidden, index) => Boolean(hidden) && !covered[index]);
+  }
+
+  function applyOutlineFlags() {
+    const rowCovered = coveredByCollapsed(
+      state.rowCount, state.rowGroups, state.rowGroupCollapsed);
+    const colCovered = coveredByCollapsed(
+      state.colCount, state.colGroups, state.colGroupCollapsed);
+    state.rowConcealed = state.rowManualHidden.map((hidden, index) =>
+      hidden || rowCovered[index]);
+    state.colConcealed = state.colManualHidden.map((hidden, index) =>
+      hidden || colCovered[index]);
+  }
+
+  function rememberOutline() {
+    state.outlineBySheet[state.activeIndex] = {
+      rows: state.rowGroupCollapsed.slice(),
+      cols: state.colGroupCollapsed.slice(),
+    };
+  }
+
+  function refreshOutlineLayout() {
+    applyOutlineFlags();
+    applyHiddenBases();
+    applyFreezeLayout(state.freeze);
+    renderGridStructure();
+    renderRows();
+    updateOutlineControls();
+    updateHiddenButton();
+    updateDimensionText();
+    scrollCellIntoView(state.selected.r, state.selected.c);
+    elements.gridViewport.focus({ preventScroll: true });
+  }
+
+  function toggleGroup(axis, index) {
+    const collapsed = axis === "row" ? state.rowGroupCollapsed : state.colGroupCollapsed;
+    collapsed[index] = !collapsed[index];
+    rememberOutline();
+    refreshOutlineLayout();
+  }
+
+  function setOutlineLevel(level) {
+    state.rowGroupCollapsed = state.rowGroups.map((group) => group.level >= level);
+    state.colGroupCollapsed = state.colGroups.map((group) => group.level >= level);
+    rememberOutline();
+    refreshOutlineLayout();
+  }
+
+  function outlineDepth() {
+    let depth = 0;
+    for (const group of state.rowGroups) depth = Math.max(depth, group.level);
+    for (const group of state.colGroups) depth = Math.max(depth, group.level);
+    return depth;
+  }
+
+  function outlineMatchesLevel(level) {
+    const groups = [
+      ...state.rowGroups.map((group, index) => [group, state.rowGroupCollapsed[index]]),
+      ...state.colGroups.map((group, index) => [group, state.colGroupCollapsed[index]]),
+    ];
+    return groups.length > 0 && groups.every(([group, collapsed]) =>
+      Boolean(collapsed) === (group.level >= level));
+  }
+
+  function updateOutlineControls() {
+    const host = $("outlineLevels");
+    if (!host) return;
+    const depth = outlineDepth();
+    host.replaceChildren();
+    host.classList.toggle("hidden", depth === 0);
+    if (!depth) return;
+    for (let level = 1; level <= depth + 1; level++) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "outline-level";
+      button.textContent = String(level);
+      const expandsAll = level === depth + 1;
+      button.title = expandsAll
+        ? "Show every group. This does not change the file."
+        : `Hide groups at level ${level} and deeper. This does not change the file.`;
+      button.setAttribute("aria-label", expandsAll
+        ? "Show every group"
+        : `Hide groups at level ${level} and deeper`);
+      button.setAttribute("aria-pressed", String(outlineMatchesLevel(level)));
+      button.addEventListener("click", () => setOutlineLevel(level));
+      host.append(button);
+    }
+  }
+
+  function appendOutlineToggle(parent, axis, index) {
+    const groups = axis === "row" ? state.rowGroups : state.colGroups;
+    const collapsed = axis === "row" ? state.rowGroupCollapsed : state.colGroupCollapsed;
+    const groupIndex = groups.findIndex((group) => group.summary === index);
+    if (groupIndex < 0) return;
+    const closed = Boolean(collapsed[groupIndex]);
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "outline-toggle";
+    button.textContent = closed ? "+" : "−";
+    button.title = closed
+      ? "Expand this group. This does not change the file."
+      : "Collapse this group. This does not change the file.";
+    button.setAttribute("aria-label", closed ? "Expand group" : "Collapse group");
+    button.addEventListener("pointerdown", (event) => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      event.stopPropagation();
+      toggleGroup(axis, groupIndex);
+    });
+    parent.append(button);
+  }
+
   function applyHiddenBases() {
     const show = revealHidden();
     state.baseRowHeights = state.naturalRowHeights.map((height, r) =>
-      !show && state.rowHidden[r] ? 0 : height);
+      !show && state.rowConcealed[r] ? 0 : height);
     state.baseColumnWidths = state.naturalColumnWidths.map((width, c) =>
-      !show && state.colHidden[c] ? 0 : width);
+      !show && state.colConcealed[c] ? 0 : width);
   }
 
   // A mark on the visible row or column that borders a concealed one.
@@ -294,8 +470,10 @@
 
   function concealmentMessage(r, c) {
     if (state.rowHeights[r] !== 0 && state.columnWidths[c] !== 0) return "";
-    if (!revealHidden() && (state.rowHidden[r] || state.colHidden[c]))
+    if (!revealHidden() && (state.rowManualHidden[r] || state.colManualHidden[c]))
       return "That cell is hidden in the file. Use Show hidden to see it.";
+    if (!revealHidden() && (state.rowConcealed[r] || state.colConcealed[c]))
+      return "That cell is inside a collapsed group. Expand the group to see it.";
     return "That cell is hidden by the frozen pane. Unfreeze to see it.";
   }
 
@@ -578,6 +756,8 @@
       state.conditionalRulesBySheet = cellStyles?.conditionalRules || [];
       state.defaultCellStyle = cellStyles?.defaultStyle || {};
       state.freezeBySheet = window.CellStyles.freezePanes(workbook);
+      state.outlineInfo = window.CellStyles.outlines?.(workbook) || [];
+      state.outlineBySheet = [];
       state.revealHiddenBySheet = [];
       state.showFormulasBySheet = [];
       state.zoom = 1;
@@ -717,6 +897,33 @@
       if (sourceRows[r]?.hidden) state.rowHidden[r] = true;
     for (let c = 0; c < Math.min(state.colCount, sourceColumns.length); c++)
       if (sourceColumns[c]?.hidden) state.colHidden[c] = true;
+    state.rowLevels = Array(state.rowCount).fill(0);
+    state.colLevels = Array(state.colCount).fill(0);
+    for (let r = 0; r < Math.min(state.rowCount, sourceRows.length); r++)
+      state.rowLevels[r] = Number(sourceRows[r]?.level) || 0;
+    for (let c = 0; c < Math.min(state.colCount, sourceColumns.length); c++)
+      state.colLevels[c] = Number(sourceColumns[c]?.level) || 0;
+    const outline = state.outlineInfo[index] || {
+      above: false, left: false, rowCollapsed: [], colCollapsed: [],
+    };
+    state.rowGroups = buildGroups(state.rowLevels, !outline.above);
+    state.colGroups = buildGroups(state.colLevels, !outline.left);
+    const saved = state.outlineBySheet[index];
+    const rowMarks = outline.rowCollapsed.length ? new Set(outline.rowCollapsed) : null;
+    const colMarks = outline.colCollapsed.length ? new Set(outline.colCollapsed) : null;
+    const initialRows = state.rowGroups.map((group) =>
+      groupStartsCollapsed(group, state.rowLevels, state.rowHidden, rowMarks));
+    const initialCols = state.colGroups.map((group) =>
+      groupStartsCollapsed(group, state.colLevels, state.colHidden, colMarks));
+    state.rowManualHidden = manualHiddenFlags(
+      state.rowHidden, coveredByCollapsed(state.rowCount, state.rowGroups, initialRows));
+    state.colManualHidden = manualHiddenFlags(
+      state.colHidden, coveredByCollapsed(state.colCount, state.colGroups, initialCols));
+    state.rowGroupCollapsed = saved?.rows?.length === initialRows.length
+      ? saved.rows.slice() : initialRows;
+    state.colGroupCollapsed = saved?.cols?.length === initialCols.length
+      ? saved.cols.slice() : initialCols;
+    applyOutlineFlags();
     state.naturalRowHeights = state.rowHeights.slice();
     state.naturalColumnWidths = state.columnWidths.slice();
     applyHiddenBases();
@@ -749,6 +956,7 @@
     updateSelectionBar();
     updateFreezeButton();
     updateHiddenButton();
+    updateOutlineControls();
     updateFormulaButton();
     renderRows();
     if (state.actualRows > MAX_ROWS || state.actualCols > MAX_COLS) {
@@ -862,7 +1070,7 @@
     appendVisibleColumns(header, (c, frozen, edge) => {
       const label = document.createElement("div");
       label.className = "grid-column";
-      for (const name of concealmentMarks(c, state.colHidden)) label.classList.add(name);
+      for (const name of concealmentMarks(c, state.colConcealed)) label.classList.add(name);
       label.style.width = `${state.columnWidths[c]}px`;
       label.dataset.col = String(c);
       if (frozen) {
@@ -873,7 +1081,9 @@
       if (wholeColumns && c >= bounds.firstCol && c <= bounds.lastCol)
         label.classList.add("selected");
       label.title = `Select column ${columnName(c)}; drag to select more columns`;
+      label.setAttribute("aria-label", `Select column ${columnName(c)}`);
       label.append(document.createTextNode(columnName(c)));
+      appendOutlineToggle(label, "col", c);
       label.addEventListener("pointerdown", (event) => {
         if (event.button !== 0 || event.target !== label) return;
         event.preventDefault();
@@ -921,7 +1131,7 @@
     const shown = showingFormula ? formulaText(cell) : value;
     const element = document.createElement("div");
     element.className = "grid-cell";
-    for (const name of concealmentMarks(c, state.colHidden)) element.classList.add(name);
+    for (const name of concealmentMarks(c, state.colConcealed)) element.classList.add(name);
     element.style.width = `${state.columnWidths[c]}px`;
     element.dataset.row = String(r);
     element.dataset.col = String(c);
@@ -1002,7 +1212,7 @@
   function buildGridRow(r, top, matchSet, bounds, covered) {
     const row = document.createElement("div");
     row.className = "grid-row";
-    for (const name of concealmentMarks(r, state.rowHidden)) row.classList.add(name);
+    for (const name of concealmentMarks(r, state.rowConcealed)) row.classList.add(name);
     row.dataset.row = String(r);
     row.style.top = `${top}px`;
     row.style.setProperty("--row-height", `${state.rowHeights[r]}px`);
@@ -1011,6 +1221,8 @@
     number.className = "grid-row-number";
     number.textContent = String(r + 1);
     number.title = `Select row ${r + 1}; drag to select more rows`;
+    number.setAttribute("aria-label", `Select row ${r + 1}`);
+    appendOutlineToggle(number, "row", r);
     if ((state.selectionScope === "rows" || state.selectionScope === "all") &&
         r >= bounds.firstRow && r <= bounds.lastRow)
       number.classList.add("selected");
@@ -1525,7 +1737,7 @@
   }
 
   function updateDimensionText() {
-    const { rows, cols } = hiddenCounts();
+    const { rows, cols } = revealHidden() ? hiddenCounts() : concealedCounts();
     const parts = [];
     if (rows) parts.push(countLabel(rows, "hidden row"));
     if (cols) parts.push(countLabel(cols, "hidden column"));

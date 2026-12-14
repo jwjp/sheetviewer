@@ -2,6 +2,11 @@
 
 **English** | [한국어](CHANGELOG.ko.md)
 
+## 0.1.26 — Filter conditions
+
+- Name the filter condition, such as Name is Keep, when a filter is hiding rows.
+- A long value list shows the first values and how many more.
+
 ## 0.1.25 — Filter notice
 
 - Say when a filter is hiding rows on the current sheet.

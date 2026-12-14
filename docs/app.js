@@ -1769,18 +1769,35 @@
     button.setAttribute("aria-pressed", String(shown));
   }
 
+  function eachFilterRow(span, visit) {
+    const end = Math.min(span.r2, state.rowCount - 1);
+    for (let r = Math.max(0, span.r1); r <= end; r++) visit(r);
+  }
+
   function filterHiddenCount() {
     const seen = new Set();
     let count = 0;
     for (const span of state.filterSpans) {
-      const end = Math.min(span.r2, state.rowCount - 1);
-      for (let r = Math.max(0, span.r1); r <= end; r++) {
-        if (seen.has(r) || !state.rowHidden[r]) continue;
+      eachFilterRow(span, (r) => {
+        if (seen.has(r) || !state.rowHidden[r]) return;
         seen.add(r);
         count++;
-      }
+      });
     }
     return count;
+  }
+
+  function filterSummary() {
+    const parts = [];
+    for (const span of state.filterSpans) {
+      if (!span.summary) continue;
+      let hides = false;
+      eachFilterRow(span, (r) => {
+        if (state.rowHidden[r]) hides = true;
+      });
+      if (hides) parts.push(span.summary);
+    }
+    return parts.join("; ");
   }
 
   function updateFilterNotice() {
@@ -1793,9 +1810,12 @@
       return;
     }
     const rows = countLabel(count, "row");
-    notice.textContent = revealHidden()
-      ? `A filter is hiding ${rows}. They are shown for this session and the file is unchanged.`
-      : `A filter is hiding ${rows}. Show hidden brings them back for this session and does not change the file.`;
+    const summary = filterSummary();
+    const lead = summary ? `A filter is hiding ${rows}: ${summary}.` : `A filter is hiding ${rows}.`;
+    const tail = revealHidden()
+      ? " They are shown for this session and the file is unchanged."
+      : " Show hidden brings them back for this session and does not change the file.";
+    notice.textContent = lead + tail;
   }
 
   function toggleRevealHidden() {

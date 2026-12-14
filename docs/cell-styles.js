@@ -514,15 +514,55 @@
   }
 
   const FILTER_CRITERIA = ["top10", "dynamicFilter", "colorFilter", "iconFilter"];
+  const DYNAMIC_FILTERS = {
+    aboveAverage: "above average",
+    belowAverage: "below average",
+    tomorrow: "tomorrow",
+    today: "today",
+    yesterday: "yesterday",
+    nextWeek: "next week",
+    thisWeek: "this week",
+    lastWeek: "last week",
+    nextMonth: "next month",
+    thisMonth: "this month",
+    lastMonth: "last month",
+    nextQuarter: "next quarter",
+    thisQuarter: "this quarter",
+    lastQuarter: "last quarter",
+    nextYear: "next year",
+    thisYear: "this year",
+    lastYear: "last year",
+    yearToDate: "year to date",
+    Q1: "Q1",
+    Q2: "Q2",
+    Q3: "Q3",
+    Q4: "Q4",
+    M1: "January",
+    M2: "February",
+    M3: "March",
+    M4: "April",
+    M5: "May",
+    M6: "June",
+    M7: "July",
+    M8: "August",
+    M9: "September",
+    M10: "October",
+    M11: "November",
+    M12: "December",
+  };
 
-  function dataRows(ref) {
+  function filterRange(ref) {
     if (!ref || typeof ref !== "string") return null;
-    let range;
     try {
-      range = XLSX.utils.decode_range(ref.replace(/\$/g, ""));
+      return XLSX.utils.decode_range(ref.replace(/\$/g, ""));
     } catch {
       return null;
     }
+  }
+
+  function dataRows(ref) {
+    const range = filterRange(ref);
+    if (!range) return null;
     const r1 = range.s.r + 1;
     const r2 = range.e.r;
     if (!Number.isFinite(r1) || !Number.isFinite(r2) || r2 < r1) return null;
@@ -539,15 +579,132 @@
     return Boolean(custom && children(custom, "customFilter").length);
   }
 
+  function cleanFilterText(value) {
+    const text = String(value ?? "").replace(/\s+/g, " ").trim();
+    if (!text) return "";
+    return text.length > 40 ? `${text.slice(0, 39)}…` : text;
+  }
+
+  function joinOr(items) {
+    if (items.length <= 1) return items[0] || "";
+    if (items.length === 2) return `${items[0]} or ${items[1]}`;
+    return `${items.slice(0, -1).join(", ")}, or ${items.at(-1)}`;
+  }
+
+  function headerLabel(sheet, row, col) {
+    const cell = sheet?.[XLSX.utils.encode_cell({ r: row, c: col })];
+    return cleanFilterText(cell?.w ?? cell?.v ?? "") || `Column ${XLSX.utils.encode_col(col)}`;
+  }
+
+  function dateGroupText(item) {
+    const year = item.getAttribute("year");
+    const month = item.getAttribute("month");
+    const day = item.getAttribute("day");
+    const parts = [];
+    if (year) parts.push(year);
+    if (month) parts.push(String(month).padStart(2, "0"));
+    if (day) parts.push(String(day).padStart(2, "0"));
+    let text = parts.join("-");
+    const hour = item.getAttribute("hour");
+    const minute = item.getAttribute("minute");
+    if (hour) {
+      const time = [hour, minute].filter(Boolean).map((part) => String(part).padStart(2, "0")).join(":");
+      text = text ? `${text} ${time}` : time;
+    }
+    return text;
+  }
+
+  function valueList(filters) {
+    const items = [];
+    if (flagSet(filters.getAttribute("blank"))) items.push("blank");
+    for (const item of children(filters, "filter")) {
+      const text = cleanFilterText(item.getAttribute("val"));
+      if (text) items.push(text);
+    }
+    for (const item of children(filters, "dateGroupItem")) {
+      const text = dateGroupText(item);
+      if (text) items.push(text);
+    }
+    if (items.length > 4) {
+      const extra = items.length - 3;
+      return joinOr([...items.slice(0, 3), `${extra} more`]);
+    }
+    return joinOr(items);
+  }
+
+  function customClause(filter) {
+    const words = {
+      equal: "is",
+      notEqual: "is not",
+      greaterThan: "is greater than",
+      greaterThanOrEqual: "is at least",
+      lessThan: "is less than",
+      lessThanOrEqual: "is at most",
+    };
+    const phrase = words[filter.getAttribute("operator") || "equal"] || "is";
+    return `${phrase} ${cleanFilterText(filter.getAttribute("val"))}`.trim();
+  }
+
+  function describeColumn(sheet, range, column) {
+    const colId = Number(column.getAttribute("colId"));
+    // colId counts from the first column of the filter, not from column A.
+    const col = range.s.c + (Number.isFinite(colId) ? colId : 0);
+    const header = headerLabel(sheet, range.s.r, col);
+    const filters = child(column, "filters");
+    if (filters) {
+      const list = valueList(filters);
+      return list ? `${header} is ${list}` : "";
+    }
+    const custom = child(column, "customFilters");
+    if (custom) {
+      const clauses = children(custom, "customFilter").map(customClause).filter(Boolean);
+      if (!clauses.length) return "";
+      const joiner = flagSet(custom.getAttribute("and")) ? " and " : " or ";
+      return `${header} ${clauses.join(joiner)}`;
+    }
+    const top = child(column, "top10");
+    if (top) {
+      const which = top.getAttribute("top") == null || flagSet(top.getAttribute("top")) ? "top" : "bottom";
+      const percent = flagSet(top.getAttribute("percent")) ? "%" : "";
+      return `${header} is the ${which} ${top.getAttribute("val") || ""}${percent}`.trim();
+    }
+    const dynamic = child(column, "dynamicFilter");
+    if (dynamic) {
+      const label = DYNAMIC_FILTERS[dynamic.getAttribute("type")];
+      return label ? `${header} is ${label}` : `${header} has a dynamic filter`;
+    }
+    const color = child(column, "colorFilter");
+    if (color) {
+      const font = color.getAttribute("cellColor") === "0" || color.getAttribute("cellColor") === "false";
+      return `${header} has a ${font ? "font-color" : "fill"} filter`;
+    }
+    if (child(column, "iconFilter")) return `${header} has an icon filter`;
+    return "";
+  }
+
+  function describeFilter(sheet, filter, range) {
+    const parts = [];
+    for (const column of children(filter, "filterColumn")) {
+      if (!columnIsFiltering(column)) continue;
+      const text = describeColumn(sheet, range, column);
+      if (text) parts.push(text);
+    }
+    return parts.join(", and ");
+  }
+
   // SheetJS keeps the filter range, but not the criteria that hide rows.
-  function activeFilterSpans(xml) {
+  function activeFilterSpans(xml, sheet) {
     if (!xml) return [];
     const spans = [];
     for (const filter of xml.getElementsByTagNameNS(MAIN, "autoFilter")) {
       const columns = children(filter, "filterColumn");
       if (!columns.some(columnIsFiltering)) continue;
-      const span = dataRows(filter.getAttribute("ref"));
-      if (span) spans.push(span);
+      const range = filterRange(filter.getAttribute("ref"));
+      if (!range || range.e.r < range.s.r + 1) continue;
+      const span = { r1: range.s.r + 1, r2: range.e.r };
+      const summary = describeFilter(sheet, filter, range);
+      if (summary) span.summary = summary;
+      spans.push(span);
     }
     return spans;
   }
@@ -557,7 +714,7 @@
     return `${path.slice(0, slash + 1)}_rels/${path.slice(slash + 1)}.rels`;
   }
 
-  function tableFilterSpans(files, sheetPath, xml) {
+  function tableFilterSpans(files, sheetPath, xml, sheet) {
     const parts = xml.getElementsByTagNameNS(MAIN, "tablePart");
     if (!parts.length) return [];
     const rels = parse(files, relationshipPath(sheetPath));
@@ -569,7 +726,7 @@
     const spans = [];
     for (const part of parts) {
       const tablePath = resolve(sheetPath, targets.get(part.getAttributeNS(REL, "id")));
-      spans.push(...activeFilterSpans(tablePath ? parse(files, tablePath) : null));
+      spans.push(...activeFilterSpans(tablePath ? parse(files, tablePath) : null, sheet));
     }
     return spans;
   }
@@ -580,10 +737,11 @@
       const files = workbook?.files || {};
       const paths = worksheetPaths(workbook);
       return names.map((name, index) => {
+        const sheet = workbook.Sheets?.[name];
         const path = paths[index];
         const xml = path ? parse(files, path) : null;
-        if (xml) return [...activeFilterSpans(xml), ...tableFilterSpans(files, path, xml)];
-        const span = dataRows(workbook.Sheets?.[name]?.["!autofilter"]?.ref);
+        if (xml) return [...activeFilterSpans(xml, sheet), ...tableFilterSpans(files, path, xml, sheet)];
+        const span = dataRows(sheet?.["!autofilter"]?.ref);
         return span ? [span] : [];
       });
     } catch (error) {

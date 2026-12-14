@@ -2,6 +2,12 @@
 
 **English** | [한국어](CHANGELOG.ko.md)
 
+## 0.1.25 — Filter notice
+
+- Say when a filter is hiding rows on the current sheet.
+- Show hidden still reveals them for this session and does not change the file.
+- Going to a filtered cell explains that a filter is hiding it.
+
 ## 0.1.24 — Outline groups
 
 - Expand or collapse row and column groups for this session. The file is not changed.

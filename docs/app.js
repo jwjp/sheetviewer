@@ -103,6 +103,8 @@
     colConcealed: [],
     outlineInfo: [],
     outlineBySheet: [],
+    filterSpansBySheet: [],
+    filterSpans: [],
     revealHiddenBySheet: [],
     showFormulasBySheet: [],
     zoom: 1,
@@ -468,8 +470,14 @@
     return marks;
   }
 
+  function rowInActiveFilter(r) {
+    return state.filterSpans.some((span) => r >= span.r1 && r <= span.r2);
+  }
+
   function concealmentMessage(r, c) {
     if (state.rowHeights[r] !== 0 && state.columnWidths[c] !== 0) return "";
+    if (!revealHidden() && state.rowHidden[r] && rowInActiveFilter(r))
+      return "That cell is hidden by a filter. Use Show hidden to see it.";
     if (!revealHidden() && (state.rowManualHidden[r] || state.colManualHidden[c]))
       return "That cell is hidden in the file. Use Show hidden to see it.";
     if (!revealHidden() && (state.rowConcealed[r] || state.colConcealed[c]))
@@ -758,6 +766,7 @@
       state.freezeBySheet = window.CellStyles.freezePanes(workbook);
       state.outlineInfo = window.CellStyles.outlines?.(workbook) || [];
       state.outlineBySheet = [];
+      state.filterSpansBySheet = window.CellStyles.filters?.(workbook) || [];
       state.revealHiddenBySheet = [];
       state.showFormulasBySheet = [];
       state.zoom = 1;
@@ -924,6 +933,7 @@
     state.colGroupCollapsed = saved?.cols?.length === initialCols.length
       ? saved.cols.slice() : initialCols;
     applyOutlineFlags();
+    state.filterSpans = state.filterSpansBySheet[index] || [];
     state.naturalRowHeights = state.rowHeights.slice();
     state.naturalColumnWidths = state.columnWidths.slice();
     applyHiddenBases();
@@ -956,6 +966,7 @@
     updateSelectionBar();
     updateFreezeButton();
     updateHiddenButton();
+    updateFilterNotice();
     updateOutlineControls();
     updateFormulaButton();
     renderRows();
@@ -1758,6 +1769,35 @@
     button.setAttribute("aria-pressed", String(shown));
   }
 
+  function filterHiddenCount() {
+    const seen = new Set();
+    let count = 0;
+    for (const span of state.filterSpans) {
+      const end = Math.min(span.r2, state.rowCount - 1);
+      for (let r = Math.max(0, span.r1); r <= end; r++) {
+        if (seen.has(r) || !state.rowHidden[r]) continue;
+        seen.add(r);
+        count++;
+      }
+    }
+    return count;
+  }
+
+  function updateFilterNotice() {
+    const notice = $("filterNotice");
+    if (!notice) return;
+    const count = filterHiddenCount();
+    notice.classList.toggle("hidden", count === 0);
+    if (!count) {
+      notice.textContent = "";
+      return;
+    }
+    const rows = countLabel(count, "row");
+    notice.textContent = revealHidden()
+      ? `A filter is hiding ${rows}. They are shown for this session and the file is unchanged.`
+      : `A filter is hiding ${rows}. Show hidden brings them back for this session and does not change the file.`;
+  }
+
   function toggleRevealHidden() {
     const { rows, cols } = hiddenCounts();
     if (!state.sheet || rows + cols === 0) return;
@@ -1767,6 +1807,7 @@
     renderGridStructure();
     renderRows();
     updateHiddenButton();
+    updateFilterNotice();
     updateDimensionText();
     scrollCellIntoView(state.selected.r, state.selected.c);
     elements.gridViewport.focus({ preventScroll: true });

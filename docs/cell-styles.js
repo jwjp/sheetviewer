@@ -513,6 +513,85 @@
     }
   }
 
+  const FILTER_CRITERIA = ["top10", "dynamicFilter", "colorFilter", "iconFilter"];
+
+  function dataRows(ref) {
+    if (!ref || typeof ref !== "string") return null;
+    let range;
+    try {
+      range = XLSX.utils.decode_range(ref.replace(/\$/g, ""));
+    } catch {
+      return null;
+    }
+    const r1 = range.s.r + 1;
+    const r2 = range.e.r;
+    if (!Number.isFinite(r1) || !Number.isFinite(r2) || r2 < r1) return null;
+    return { r1, r2 };
+  }
+
+  function columnIsFiltering(column) {
+    if (FILTER_CRITERIA.some((name) => child(column, name))) return true;
+    const filters = child(column, "filters");
+    if (filters && (flagSet(filters.getAttribute("blank")) ||
+        children(filters, "filter").length || children(filters, "dateGroupItem").length))
+      return true;
+    const custom = child(column, "customFilters");
+    return Boolean(custom && children(custom, "customFilter").length);
+  }
+
+  // SheetJS keeps the filter range, but not the criteria that hide rows.
+  function activeFilterSpans(xml) {
+    if (!xml) return [];
+    const spans = [];
+    for (const filter of xml.getElementsByTagNameNS(MAIN, "autoFilter")) {
+      const columns = children(filter, "filterColumn");
+      if (!columns.some(columnIsFiltering)) continue;
+      const span = dataRows(filter.getAttribute("ref"));
+      if (span) spans.push(span);
+    }
+    return spans;
+  }
+
+  function relationshipPath(path) {
+    const slash = path.lastIndexOf("/");
+    return `${path.slice(0, slash + 1)}_rels/${path.slice(slash + 1)}.rels`;
+  }
+
+  function tableFilterSpans(files, sheetPath, xml) {
+    const parts = xml.getElementsByTagNameNS(MAIN, "tablePart");
+    if (!parts.length) return [];
+    const rels = parse(files, relationshipPath(sheetPath));
+    const targets = new Map();
+    for (const relation of rels?.getElementsByTagNameNS(PKG_REL, "Relationship") || []) {
+      if (relation.getAttribute("TargetMode") === "External") continue;
+      targets.set(relation.getAttribute("Id"), relation.getAttribute("Target"));
+    }
+    const spans = [];
+    for (const part of parts) {
+      const tablePath = resolve(sheetPath, targets.get(part.getAttributeNS(REL, "id")));
+      spans.push(...activeFilterSpans(tablePath ? parse(files, tablePath) : null));
+    }
+    return spans;
+  }
+
+  function filters(workbook) {
+    const names = workbook?.SheetNames || [];
+    try {
+      const files = workbook?.files || {};
+      const paths = worksheetPaths(workbook);
+      return names.map((name, index) => {
+        const path = paths[index];
+        const xml = path ? parse(files, path) : null;
+        if (xml) return [...activeFilterSpans(xml), ...tableFilterSpans(files, path, xml)];
+        const span = dataRows(workbook.Sheets?.[name]?.["!autofilter"]?.ref);
+        return span ? [span] : [];
+      });
+    } catch (error) {
+      console.warn("Failed to read filters:", error);
+      return names.map(() => []);
+    }
+  }
+
   // SheetJS does not expose worksheet panes. Read frozen splits from the sheet XML.
   function freezePanes(workbook) {
     try {
@@ -564,5 +643,5 @@
     }
   }
 
-  window.CellStyles = { extract, conditionalFormats, freezePanes, outlines };
+  window.CellStyles = { extract, conditionalFormats, freezePanes, outlines, filters };
 })();

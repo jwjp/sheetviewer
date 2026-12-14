@@ -645,6 +645,10 @@ input:focus-visible,
   border-bottom: 0;
   font-size: 13px;
 }
+.filter-notice {
+  color: #176e65;
+  background: #f3fbf8;
+}
 .sheet-objects {
   flex: none;
   max-height: 270px;

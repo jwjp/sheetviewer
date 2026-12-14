@@ -2,6 +2,12 @@
 
 **English** | [한국어](CHANGELOG.ko.md)
 
+## 0.1.21 — Edge navigation
+
+- Jump along filled cells with Ctrl+arrow. Concealed rows and columns are skipped.
+- Move to the first cell with Ctrl+Home and the last used cell with Ctrl+End.
+- Home moves to the first visible column of the current row.
+
 ## 0.1.20 — Hidden rows and columns
 
 - Keep rows and columns marked hidden in the file off the grid.

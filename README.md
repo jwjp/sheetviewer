@@ -34,6 +34,7 @@ We audited 95 valid `.cell` documents in a HanCell 2016 folder. Every document's
 - Show the count, sum, and average of a selected range
 - Keep frozen panes visible while scrolling, or freeze the rows above and columns to the left of the selected cell
 - Go to a cell, range, sheet, or defined name, and zoom the sheet from 50% to 200%
+- Jump along filled cells with Ctrl+arrow, and move to the first or last used cell with Ctrl+Home and Ctrl+End
 - Open web and email links, follow links to other cells, and read cell notes
 - Scroll large sheets with virtualized rows and columns
 - Keep rows and columns hidden in the file off the grid, and show them again without changing the file

@@ -2029,8 +2029,88 @@
   window.addEventListener("pointercancel", finishPointerInteraction);
   window.addEventListener("blur", finishPointerInteraction);
   elements.gridViewport.addEventListener("copy", copySelection);
+  function cellFilled(r, c) {
+    if (r < 0 || c < 0 || r >= state.rowCount || c >= state.colCount) return false;
+    return cellText(state.sheet[`${columnName(c)}${r + 1}`]) !== "";
+  }
+
+  function stepVisible(r, c, dr, dc) {
+    let nextRow = r + dr;
+    let nextCol = c + dc;
+    while (nextRow >= 0 && nextRow < state.rowCount &&
+           nextCol >= 0 && nextCol < state.colCount &&
+           (state.rowHeights[nextRow] === 0 || state.columnWidths[nextCol] === 0)) {
+      nextRow += dr;
+      nextCol += dc;
+    }
+    if (nextRow < 0 || nextRow >= state.rowCount ||
+        nextCol < 0 || nextCol >= state.colCount) return null;
+    return { r: nextRow, c: nextCol };
+  }
+
+  // Ctrl+arrow follows the filled block, then the next filled cell, and skips
+  // concealed rows and columns.
+  function jumpEdge(r, c, dr, dc, filled) {
+    const next = stepVisible(r, c, dr, dc);
+    if (!next) return { r, c };
+    if (filled && cellFilled(next.r, next.c)) {
+      let cursor = next;
+      while (true) {
+        const further = stepVisible(cursor.r, cursor.c, dr, dc);
+        if (!further || !cellFilled(further.r, further.c)) return cursor;
+        cursor = further;
+      }
+    }
+    if (!cellFilled(next.r, next.c)) {
+      let cursor = next;
+      while (true) {
+        if (cellFilled(cursor.r, cursor.c)) return cursor;
+        const further = stepVisible(cursor.r, cursor.c, dr, dc);
+        if (!further) return cursor;
+        cursor = further;
+      }
+    }
+    return next;
+  }
+
+  function jumpFromSelection(dr, dc) {
+    const merge = mergeForCell(state.selected.r, state.selected.c);
+    const origin = merge ? merge.s : state.selected;
+    let r = state.selected.r;
+    let c = state.selected.c;
+    if (merge) {
+      if (dr > 0) r = merge.e.r;
+      else if (dr < 0) r = merge.s.r;
+      if (dc > 0) c = merge.e.c;
+      else if (dc < 0) c = merge.s.c;
+    }
+    return jumpEdge(r, c, dr, dc, cellFilled(origin.r, origin.c));
+  }
+
+  function firstVisibleColumn() {
+    let c = 0;
+    while (c < state.colCount - 1 && state.columnWidths[c] === 0) c++;
+    return c;
+  }
+
+  function homeCell() {
+    let r = state.freeze.rows ? state.freeze.topRow : 0;
+    let c = state.freeze.cols ? state.freeze.topCol : 0;
+    while (r < state.rowCount - 1 && state.rowHeights[r] === 0) r++;
+    while (c < state.colCount - 1 && state.columnWidths[c] === 0) c++;
+    return { r, c };
+  }
+
+  function endCell() {
+    let r = Math.min(state.rowCount, Math.max(state.actualRows, 1)) - 1;
+    let c = Math.min(state.colCount, Math.max(state.actualCols, 1)) - 1;
+    while (r > 0 && state.rowHeights[r] === 0) r--;
+    while (c > 0 && state.columnWidths[c] === 0) c--;
+    return { r, c };
+  }
+
   elements.gridViewport.addEventListener("keydown", (event) => {
-    if (!state.sheet) return;
+    if (!state.sheet || event.altKey) return;
     const moves = {
       ArrowUp: [-1, 0],
       ArrowDown: [1, 0],
@@ -2040,6 +2120,11 @@
     if (moves[event.key]) {
       event.preventDefault();
       const [dr, dc] = moves[event.key];
+      if (event.ctrlKey || event.metaKey) {
+        const target = jumpFromSelection(dr, dc);
+        selectCell(target.r, target.c, true, event.shiftKey);
+        return;
+      }
       const merge = mergeForCell(state.selected.r, state.selected.c);
       const hiddenRow = (index) => state.rowHeights[index] === 0;
       const hiddenCol = (index) => state.columnWidths[index] === 0;
@@ -2050,6 +2135,20 @@
         ? moveIndex(dc > 0 ? merge.e.c : merge.s.c, dc, state.colCount, hiddenCol)
         : moveIndex(state.selected.c, dc, state.colCount, hiddenCol);
       selectCell(nextRow, nextCol, true, event.shiftKey);
+      return;
+    }
+    if (event.key === "Home") {
+      event.preventDefault();
+      const target = event.ctrlKey || event.metaKey
+        ? homeCell()
+        : { r: state.selected.r, c: firstVisibleColumn() };
+      selectCell(target.r, target.c, true, event.shiftKey);
+      return;
+    }
+    if (event.key === "End" && (event.ctrlKey || event.metaKey)) {
+      event.preventDefault();
+      const target = endCell();
+      selectCell(target.r, target.c, true, event.shiftKey);
     }
   });
   document.addEventListener("keydown", (event) => {

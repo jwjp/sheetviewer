@@ -953,5 +953,108 @@
     }
   }
 
-  window.CellStyles = { extract, conditionalFormats, freezePanes, outlines, filters, threads };
+  function cleanLabel(value, limit) {
+    const text = String(value ?? "").replace(/\s+/g, " ").trim();
+    if (!text) return "";
+    return text.length > limit ? `${text.slice(0, limit - 1)}…` : text;
+  }
+
+  function pivotRange(ref) {
+    if (!ref || typeof ref !== "string") return "";
+    const text = ref.replace(/\$/g, "").trim();
+    if (!/^[A-Za-z]{1,3}[0-9]{1,7}(?::[A-Za-z]{1,3}[0-9]{1,7})?$/.test(text)) return "";
+    return text.toUpperCase();
+  }
+
+  function firstNamed(xml, name) {
+    if (!xml) return null;
+    return xml.getElementsByTagNameNS(MAIN, name)[0]
+      || [...xml.getElementsByTagName("*")].find((node) => node.localName === name)
+      || null;
+  }
+
+  function readPivotSource(files, path) {
+    const source = firstNamed(parse(files, path), "cacheSource");
+    if (!source) return null;
+    const type = source.getAttribute("type") || "";
+    if (type === "external") return { kind: "external" };
+    if (type === "consolidation") return { kind: "consolidation" };
+    if (type === "scenario") return { kind: "scenario" };
+    const sheet = child(source, "worksheetSource");
+    if (!sheet) return null;
+    if (sheet.getAttributeNS(REL, "id")) return { kind: "external" };
+    const defined = cleanLabel(sheet.getAttribute("name"), 40);
+    const ref = pivotRange(sheet.getAttribute("ref"));
+    const sheetName = cleanLabel(sheet.getAttribute("sheet"), 31);
+    if (sheetName || ref) return { kind: "sheet", sheet: sheetName, ref };
+    if (defined) return { kind: "name", name: defined };
+    return null;
+  }
+
+  function pivotCacheSources(files) {
+    const book = parse(files, "xl/workbook.xml");
+    const rels = parse(files, "xl/_rels/workbook.xml.rels");
+    const paths = new Map();
+    for (const relation of rels?.getElementsByTagNameNS(PKG_REL, "Relationship") || []) {
+      if (relation.getAttribute("TargetMode") === "External") continue;
+      paths.set(relation.getAttribute("Id"), resolve("xl/workbook.xml", relation.getAttribute("Target")));
+    }
+    const sources = new Map();
+    for (const cache of book?.getElementsByTagNameNS(MAIN, "pivotCache") || []) {
+      const id = cache.getAttribute("cacheId");
+      const path = paths.get(cache.getAttributeNS(REL, "id"));
+      if (!id || !path) continue;
+      const source = readPivotSource(files, path);
+      if (source) sources.set(id, source);
+    }
+    return sources;
+  }
+
+  function sourceForPivot(files, pivotPath, cacheId, caches) {
+    const rels = parse(files, relationshipPath(pivotPath));
+    for (const relation of rels?.getElementsByTagNameNS(PKG_REL, "Relationship") || []) {
+      if (relation.getAttribute("TargetMode") === "External") continue;
+      const type = relation.getAttribute("Type") || "";
+      if (!type.endsWith("/pivotCacheDefinition")) continue;
+      const target = resolve(pivotPath, relation.getAttribute("Target"));
+      const source = target ? readPivotSource(files, target) : null;
+      if (source) return source;
+    }
+    return caches.get(String(cacheId || "")) || null;
+  }
+
+  // SheetJS keeps the cells a pivot last wrote, but not the pivot itself.
+  function pivots(workbook) {
+    const names = workbook?.SheetNames || [];
+    try {
+      const files = workbook?.files || {};
+      const paths = worksheetPaths(workbook);
+      const caches = pivotCacheSources(files);
+      return names.map((_, index) => {
+        const path = paths[index];
+        const rels = path ? parse(files, relationshipPath(path)) : null;
+        const found = [];
+        for (const relation of rels?.getElementsByTagNameNS(PKG_REL, "Relationship") || []) {
+          if (relation.getAttribute("TargetMode") === "External") continue;
+          const type = relation.getAttribute("Type") || "";
+          if (!type.endsWith("/pivotTable")) continue;
+          const target = resolve(path, relation.getAttribute("Target"));
+          const definition = firstNamed(target ? parse(files, target) : null, "pivotTableDefinition");
+          if (!definition) continue;
+          const location = child(definition, "location");
+          found.push({
+            name: cleanLabel(definition.getAttribute("name"), 40),
+            ref: pivotRange(location?.getAttribute("ref")),
+            source: sourceForPivot(files, target, definition.getAttribute("cacheId"), caches),
+          });
+        }
+        return found;
+      });
+    } catch (error) {
+      console.warn("Failed to read pivot tables:", error);
+      return names.map(() => []);
+    }
+  }
+
+  window.CellStyles = { extract, conditionalFormats, freezePanes, outlines, filters, threads, pivots };
 })();

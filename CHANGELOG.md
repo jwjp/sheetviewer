@@ -2,6 +2,11 @@
 
 **English** | [한국어](CHANGELOG.ko.md)
 
+## 0.1.28 — Pivot notice
+
+- Say when the current sheet has a pivot table, including its name, range, and source.
+- Keep the saved pivot values on the grid. The pivot is not rebuilt and the file is not changed.
+
 ## 0.1.27 — Comment threads
 
 - Show a cell's comment thread, including replies, without changing the file.

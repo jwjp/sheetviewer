@@ -107,6 +107,8 @@
     filterSpans: [],
     threadsBySheet: [],
     threads: new Map(),
+    pivotsBySheet: [],
+    pivots: [],
     revealHiddenBySheet: [],
     showFormulasBySheet: [],
     zoom: 1,
@@ -770,6 +772,7 @@
       state.outlineBySheet = [];
       state.filterSpansBySheet = window.CellStyles.filters?.(workbook) || [];
       state.threadsBySheet = window.CellStyles.threads?.(workbook) || [];
+      state.pivotsBySheet = window.CellStyles.pivots?.(workbook) || [];
       state.revealHiddenBySheet = [];
       state.showFormulasBySheet = [];
       state.zoom = 1;
@@ -824,6 +827,7 @@
     const name = state.workbook.SheetNames[index];
     state.sheet = state.workbook.Sheets[name];
     state.threads = state.threadsBySheet[index] || new Map();
+    state.pivots = state.pivotsBySheet[index] || [];
     state.cellKeys = Object.keys(state.sheet).filter((key) => key[0] !== "!");
     state.valueCellCount = 0;
     state.filledCellCount = 0;
@@ -977,6 +981,7 @@
     updateFreezeButton();
     updateHiddenButton();
     updateFilterNotice();
+    updatePivotNotice();
     updateOutlineControls();
     updateFormulaButton();
     renderRows();
@@ -1843,6 +1848,59 @@
     const tail = revealHidden()
       ? " They are shown for this session and the file is unchanged."
       : " Show hidden brings them back for this session and does not change the file.";
+    notice.textContent = lead + tail;
+  }
+
+  function pivotSourcePhrase(source) {
+    if (!source) return "";
+    if (source.kind === "sheet") {
+      const place = source.sheet
+        ? `${formulaSheetName(source.sheet)}!${source.ref || ""}`.replace(/!$/, "")
+        : (source.ref || "");
+      return place ? `from ${place}` : "";
+    }
+    if (source.kind === "name" && source.name) return `from ${source.name}`;
+    if (source.kind === "external") return "from an external source";
+    if (source.kind === "consolidation") return "from multiple ranges";
+    if (source.kind === "scenario") return "from scenarios";
+    return "";
+  }
+
+  function pivotClause(pivot, list) {
+    const from = pivotSourcePhrase(pivot.source);
+    const tail = from ? ` ${from}` : "";
+    if (list) {
+      const title = pivot.name || "Pivot table";
+      return `${title}${pivot.ref ? ` at ${pivot.ref}` : ""}${tail}`;
+    }
+    if (pivot.name && pivot.ref) return `a pivot table, ${pivot.name}, at ${pivot.ref}${tail}`;
+    if (pivot.name && from) return `a pivot table, ${pivot.name}, ${from}`;
+    if (pivot.name) return `a pivot table, ${pivot.name}`;
+    if (pivot.ref) return `a pivot table at ${pivot.ref}${tail}`;
+    return `a pivot table${tail}`;
+  }
+
+  function joinAnd(items) {
+    if (items.length <= 1) return items[0] || "";
+    if (items.length === 2) return `${items[0]}, and ${items[1]}`;
+    return `${items.slice(0, -1).join(", ")}, and ${items.at(-1)}`;
+  }
+
+  function updatePivotNotice() {
+    const notice = $("pivotNotice");
+    if (!notice) return;
+    const pivots = state.pivots || [];
+    notice.classList.toggle("hidden", pivots.length === 0);
+    if (!pivots.length) {
+      notice.textContent = "";
+      return;
+    }
+    const lead = pivots.length === 1
+      ? `This sheet has ${pivotClause(pivots[0], false)}.`
+      : `This sheet has ${countLabel(pivots.length, "pivot table")}: ${joinAnd(pivots.map((pivot) => pivotClause(pivot, true)))}.`;
+    const tail = pivots.length === 1
+      ? " The grid shows its saved values and does not rebuild the pivot."
+      : " The grid shows their saved values and does not rebuild the pivots.";
     notice.textContent = lead + tail;
   }
 

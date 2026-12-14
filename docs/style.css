@@ -649,6 +649,10 @@ input:focus-visible,
   color: #176e65;
   background: #f3fbf8;
 }
+.pivot-notice {
+  color: #3d4d7a;
+  background: #f5f7fb;
+}
 .sheet-objects {
   flex: none;
   max-height: 270px;

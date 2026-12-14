@@ -801,5 +801,157 @@
     }
   }
 
-  window.CellStyles = { extract, conditionalFormats, freezePanes, outlines, filters };
+  const THREAD_NS = "http://schemas.microsoft.com/office/spreadsheetml/2018/threadedcomments";
+
+  function namedElements(xml, name) {
+    if (!xml) return [];
+    const found = [...xml.getElementsByTagNameNS(THREAD_NS, name)];
+    if (found.length) return found;
+    return [...xml.getElementsByTagName("*")].filter((node) => node.localName === name);
+  }
+
+  function cleanCommentText(value) {
+    const text = String(value ?? "").replace(/\r\n?/g, "\n").trim();
+    return text.length > 2000 ? `${text.slice(0, 1999)}…` : text;
+  }
+
+  function commentWhen(value) {
+    const match = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})/.exec(String(value || ""));
+    return match ? `${match[1]} ${match[2]}` : "";
+  }
+
+  // Matches the rows and columns the grid is willing to draw.
+  function commentAddress(ref) {
+    if (!ref || typeof ref !== "string") return "";
+    try {
+      const pos = XLSX.utils.decode_cell(ref.replace(/\$/g, "").split(":")[0]);
+      if (pos.r < 0 || pos.c < 0 || pos.r >= 100000 || pos.c >= 1024) return "";
+      return XLSX.utils.encode_cell(pos);
+    } catch {
+      return "";
+    }
+  }
+
+  function personNames(files) {
+    const rels = parse(files, "xl/_rels/workbook.xml.rels");
+    let path = "xl/persons/person.xml";
+    for (const relation of rels?.getElementsByTagNameNS(PKG_REL, "Relationship") || []) {
+      if (relation.getAttribute("TargetMode") === "External") continue;
+      const type = relation.getAttribute("Type") || "";
+      if (!type.endsWith("/person")) continue;
+      path = resolve("xl/workbook.xml", relation.getAttribute("Target")) || path;
+      break;
+    }
+    const names = new Map();
+    for (const person of namedElements(parse(files, path), "person")) {
+      const id = person.getAttribute("id");
+      const name = String(person.getAttribute("displayName") ?? "").replace(/\s+/g, " ").trim();
+      if (!id || !name) continue;
+      names.set(id, name.length > 80 ? `${name.slice(0, 79)}…` : name);
+    }
+    return names;
+  }
+
+  function readThreadedComments(xml) {
+    return namedElements(xml, "threadedComment").map((node, index) => ({
+      index,
+      id: node.getAttribute("id") || "",
+      parentId: node.getAttribute("parentId") || "",
+      ref: commentAddress(node.getAttribute("ref")),
+      personId: node.getAttribute("personId") || "",
+      dT: node.getAttribute("dT") || "",
+      done: flagSet(node.getAttribute("done")),
+      text: cleanCommentText(child(node, "text")?.textContent || ""),
+    }));
+  }
+
+  function threadRoot(item, byId) {
+    let current = item;
+    const seen = new Set();
+    while (current?.parentId && byId.has(current.parentId) && !seen.has(current.id || current)) {
+      seen.add(current.id || current);
+      current = byId.get(current.parentId);
+    }
+    return current || item;
+  }
+
+  function orderThread(items, people) {
+    const ids = new Set(items.map((item) => item.id).filter(Boolean));
+    const children = new Map();
+    for (const item of items) {
+      const parent = item.parentId && ids.has(item.parentId) ? item.parentId : "";
+      if (!children.has(parent)) children.set(parent, []);
+      children.get(parent).push(item);
+    }
+    for (const list of children.values())
+      list.sort((a, b) => (a.dT || "").localeCompare(b.dT || "") || a.index - b.index);
+    const ordered = [];
+    const seen = new Set();
+    function visit(item, reply) {
+      if (item.id && seen.has(item.id)) return;
+      if (item.id) seen.add(item.id);
+      if (item.text) {
+        ordered.push({
+          author: people.get(item.personId) || "",
+          text: item.text,
+          when: commentWhen(item.dT),
+          reply,
+          resolved: item.done,
+        });
+      }
+      if (!item.id) return;
+      for (const childComment of children.get(item.id) || []) visit(childComment, true);
+    }
+    for (const item of children.get("") || []) visit(item, false);
+    const leftovers = items.filter((item) => !item.id || !seen.has(item.id));
+    leftovers.sort((a, b) => (a.dT || "").localeCompare(b.dT || "") || a.index - b.index);
+    for (const item of leftovers) visit(item, false);
+    return ordered;
+  }
+
+  function groupThreads(items, people) {
+    const byId = new Map(items.filter((item) => item.id).map((item) => [item.id, item]));
+    const byCell = new Map();
+    for (const item of items) {
+      const ref = threadRoot(item, byId).ref || item.ref;
+      if (!ref) continue;
+      if (!byCell.has(ref)) byCell.set(ref, []);
+      byCell.get(ref).push(item);
+    }
+    const grouped = new Map();
+    for (const [ref, group] of byCell) {
+      const ordered = orderThread(group, people);
+      if (ordered.length) grouped.set(ref, ordered);
+    }
+    return grouped;
+  }
+
+  // SheetJS reads legacy notes onto cells, but not threaded comment replies.
+  function threads(workbook) {
+    const names = workbook?.SheetNames || [];
+    try {
+      const files = workbook?.files || {};
+      const people = personNames(files);
+      const paths = worksheetPaths(workbook);
+      return names.map((_, index) => {
+        const path = paths[index];
+        const rels = path ? parse(files, relationshipPath(path)) : null;
+        const items = [];
+        for (const relation of rels?.getElementsByTagNameNS(PKG_REL, "Relationship") || []) {
+          if (relation.getAttribute("TargetMode") === "External") continue;
+          const type = relation.getAttribute("Type") || "";
+          if (!type.endsWith("/threadedComment")) continue;
+          const target = resolve(path, relation.getAttribute("Target"));
+          const xml = target ? parse(files, target) : null;
+          for (const item of readThreadedComments(xml)) items.push({ ...item, index: items.length });
+        }
+        return groupThreads(items, people);
+      });
+    } catch (error) {
+      console.warn("Failed to read threaded comments:", error);
+      return names.map(() => new Map());
+    }
+  }
+
+  window.CellStyles = { extract, conditionalFormats, freezePanes, outlines, filters, threads };
 })();

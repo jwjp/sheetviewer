@@ -2,6 +2,12 @@
 
 **English** | [한국어](CHANGELOG.ko.md)
 
+## 0.1.27 — Comment threads
+
+- Show a cell's comment thread, including replies, without changing the file.
+- Keep a legacy note when the cell has no thread. A thread replaces the duplicate compatibility note.
+- Mark a resolved thread. The comment can still be opened when its row is hidden.
+
 ## 0.1.26 — Filter conditions
 
 - Name the filter condition, such as Name is Keep, when a filter is hiding rows.

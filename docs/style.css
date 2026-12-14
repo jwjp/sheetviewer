@@ -914,6 +914,9 @@ body.resizing-row * {
   border-left: 8px solid transparent;
   pointer-events: none;
 }
+.grid-cell.has-thread .cell-comment-mark {
+  border-top-color: #7b4fd4;
+}
 .cell-note {
   position: fixed;
   z-index: 30;
@@ -927,9 +930,17 @@ body.resizing-row * {
   line-height: 1.45;
   box-shadow: 0 8px 24px #101c2926;
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: min(320px, 70vh);
+  overflow: auto;
 }
 .cell-note p {
   margin: 0;
+}
+.cell-note p.comment-reply {
+  margin-left: 14px;
+  padding-left: 8px;
+  border-left: 2px solid #eadcb4;
 }
 .cell-note p + p {
   margin-top: 8px;

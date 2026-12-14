@@ -105,6 +105,8 @@
     outlineBySheet: [],
     filterSpansBySheet: [],
     filterSpans: [],
+    threadsBySheet: [],
+    threads: new Map(),
     revealHiddenBySheet: [],
     showFormulasBySheet: [],
     zoom: 1,
@@ -767,6 +769,7 @@
       state.outlineInfo = window.CellStyles.outlines?.(workbook) || [];
       state.outlineBySheet = [];
       state.filterSpansBySheet = window.CellStyles.filters?.(workbook) || [];
+      state.threadsBySheet = window.CellStyles.threads?.(workbook) || [];
       state.revealHiddenBySheet = [];
       state.showFormulasBySheet = [];
       state.zoom = 1;
@@ -820,6 +823,7 @@
     state.activeIndex = index;
     const name = state.workbook.SheetNames[index];
     state.sheet = state.workbook.Sheets[name];
+    state.threads = state.threadsBySheet[index] || new Map();
     state.cellKeys = Object.keys(state.sheet).filter((key) => key[0] !== "!");
     state.valueCellCount = 0;
     state.filledCellCount = 0;
@@ -856,6 +860,12 @@
     if (sheetObjects) {
       maxRow = Math.max(maxRow, sheetObjects.maxRow);
       maxCol = Math.max(maxCol, sheetObjects.maxCol);
+    }
+    for (const address of state.threads.keys()) {
+      const pos = XLSX.utils.decode_cell(address);
+      if (pos.r >= MAX_ROWS || pos.c >= MAX_COLS) continue;
+      maxRow = Math.max(maxRow, pos.r);
+      maxCol = Math.max(maxCol, pos.c);
     }
     state.actualRows = maxRow + 1;
     state.actualCols = maxCol + 1;
@@ -1209,8 +1219,10 @@
         element.style.textUnderlineOffset = "2px";
       }
     }
-    if (commentParts(cell).length) {
+    const note = noteInfo(address);
+    if (note.parts.length) {
       element.classList.add("has-comment");
+      if (note.threaded) element.classList.add("has-thread");
       const mark = document.createElement("span");
       mark.className = "cell-comment-mark";
       mark.setAttribute("aria-hidden", "true");
@@ -1488,7 +1500,9 @@
     container.title = items.map(([label, value]) => `${label} ${value}`).join(", ");
   }
 
-  function commentParts(cell) {
+  function commentParts(cell, address) {
+    const thread = address ? state.threads?.get(address) : null;
+    if (thread?.length) return thread;
     if (!Array.isArray(cell?.c)) return [];
     return cell.c.flatMap((note) => {
       const text = String(note?.t ?? "").trim();
@@ -1497,14 +1511,20 @@
     });
   }
 
+  function noteInfo(address) {
+    const parts = commentParts(state.sheet?.[address], address);
+    return { parts, threaded: Boolean(state.threads?.get(address)?.length) };
+  }
+
   function hideCellNote(force = false) {
     if (notePinned && !force) return;
     notePinned = false;
     $("cellNote").classList.add("hidden");
   }
 
-  function showCellNote(anchor, pin) {
-    const parts = commentParts(state.sheet?.[`${columnName(Number(anchor.dataset.col))}${Number(anchor.dataset.row) + 1}`]);
+  function showCellNote(anchor, pin, address) {
+    const resolved = address || `${columnName(Number(anchor.dataset.col))}${Number(anchor.dataset.row) + 1}`;
+    const { parts } = noteInfo(resolved);
     const note = $("cellNote");
     if (!parts.length) {
       hideCellNote(true);
@@ -1514,12 +1534,14 @@
     note.replaceChildren();
     for (const part of parts) {
       const block = document.createElement("p");
-      if (part.author) {
+      if (part.reply) block.classList.add("comment-reply");
+      const label = [part.author, part.when, part.resolved ? "Resolved" : ""].filter(Boolean).join(" · ");
+      if (label) {
         const author = document.createElement("strong");
-        author.textContent = part.author;
+        author.textContent = label;
         block.append(author);
       }
-      block.append(document.createTextNode(part.author ? `\n${part.text}` : part.text));
+      block.append(document.createTextNode(label ? `\n${part.text}` : part.text));
       note.append(block);
     }
     note.classList.remove("hidden");
@@ -1743,7 +1765,13 @@
     linkButton.dataset.link = link;
     linkButton.textContent = link.startsWith("#") ? "Go to link" : "Open link";
     linkButton.title = (typeof cell?.l?.Tooltip === "string" && cell.l.Tooltip) || link;
-    $("cellNoteButton").classList.toggle("hidden", commentParts(cell).length === 0);
+    const note = noteInfo(address);
+    const noteButton = $("cellNoteButton");
+    noteButton.classList.toggle("hidden", note.parts.length === 0);
+    noteButton.textContent = note.threaded ? "Comment" : "Note";
+    noteButton.title = note.threaded
+      ? "Show the comment thread on this cell"
+      : "Show the note on this cell";
     updateSelectionStats();
   }
 
@@ -2616,10 +2644,11 @@
   $("zoomLevel").addEventListener("click", () => setZoom(1));
   $("cellLink").addEventListener("click", () => followLink($("cellLink").dataset.link));
   $("cellNoteButton").addEventListener("click", () => {
+    const address = `${columnName(state.selected.c)}${state.selected.r + 1}`;
     const cell = elements.gridInner.querySelector(
       `.grid-cell.has-comment[data-row="${state.selected.r}"][data-col="${state.selected.c}"]`,
     );
-    if (cell) showCellNote(cell, true);
+    showCellNote(cell || $("cellNoteButton"), true, address);
   });
 
   document.addEventListener("dragenter", (event) => {

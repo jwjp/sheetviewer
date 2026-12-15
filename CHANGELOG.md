@@ -2,6 +2,10 @@
 
 **English** | [한국어](CHANGELOG.ko.md)
 
+## Unreleased
+
+- Draw a bar, line, or pie chart from cached series values when a chart has no preview image. The workbook is not recalculated.
+
 ## 0.1.29 — Clearer sheets
 
 - Keep column formatting past column 200, and apply conditional formatting formulas the viewer can read.

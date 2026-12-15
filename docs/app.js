@@ -1153,11 +1153,16 @@
         const caption = document.createElement("span");
         caption.textContent = item.name;
         card.append(caption);
+      } else if (item.chartData) {
+        card.append(chartGraphic(item.chartData));
+        const caption = document.createElement("span");
+        caption.textContent = item.name || item.chartData.title || "Chart";
+        card.append(caption);
       } else {
         const text = document.createElement("span");
         text.textContent = item.type === "text"
           ? item.text
-          : `${item.name || "Chart"} is marked on the grid. A saved preview image is shown when the file contains one.`;
+          : `${item.name || "Chart"} has no saved preview or cached bar, line, or pie values, so only its place is marked.`;
         card.append(text);
       }
       elements.sheetObjectList.append(card);
@@ -1542,6 +1547,14 @@
     };
   }
 
+  function chartGraphic(chartData) {
+    const graphic = document.createElement("div");
+    graphic.className = "chart-graphic";
+    const markup = window.CellObjects.chartSvg?.(chartData) || "";
+    if (markup) graphic.innerHTML = markup;
+    return graphic;
+  }
+
   function renderGridObjects() {
     let host = elements.gridInner.querySelector(":scope > .grid-objects");
     if (!host) {
@@ -1568,6 +1581,9 @@
         node.append(picture);
       } else if (item.type === "text") {
         node.textContent = item.text;
+      } else if (item.chartData) {
+        node.classList.add("grid-object-chart-drawn");
+        node.append(chartGraphic(item.chartData));
       } else node.textContent = item.name || "Chart";
       host.append(node);
     }

@@ -248,3 +248,305 @@ test("drawings place images and chart previews from xlsx packages", () => {
   assert.ok(chart.url);
   assert.equal(objects.urls.length, 2);
 });
+
+function xmlText(value) {
+  return String(value).replace(/[&<>]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[ch]));
+}
+
+function numCache(values) {
+  const points = values.map((value, index) => (
+    value == null ? "" : `<c:pt idx="${index}"><c:v>${xmlText(value)}</c:v></c:pt>`
+  )).join("");
+  return `<c:numCache><c:ptCount val="${values.length}"/>${points}</c:numCache>`;
+}
+
+function strCache(values) {
+  const points = values.map((value, index) => (
+    `<c:pt idx="${index}"><c:v>${xmlText(value)}</c:v></c:pt>`
+  )).join("");
+  return `<c:strCache><c:ptCount val="${values.length}"/>${points}</c:strCache>`;
+}
+
+function chartSeries({ name, tx, cats, values, order = 0, formula = "Sheet1!$B$2:$B$4" }) {
+  const label = tx || `<c:v>${xmlText(name)}</c:v>`;
+  const categories = cats
+    ? `<c:cat><c:strRef><c:f>Sheet1!$A$2:$A$9</c:f>${strCache(cats)}</c:strRef></c:cat>`
+    : "";
+  return `<c:ser>
+      <c:idx val="${order}"/><c:order val="${order}"/>
+      <c:tx>${label}</c:tx>
+      ${categories}
+      <c:val><c:numRef><c:f>${xmlText(formula)}</c:f>${numCache(values)}</c:numRef></c:val>
+    </c:ser>`;
+}
+
+function chartSpace(plot, title = "") {
+  const heading = title
+    ? `<c:title><c:tx><c:rich><a:p><a:r><a:t>${xmlText(title)}</a:t></a:r></a:p></c:rich></c:tx></c:title>`
+    : "";
+  return `<?xml version="1.0" encoding="UTF-8"?>
+    <c:chartSpace xmlns:c="${C}" xmlns:a="${A}" xmlns:r="${REL}">
+      <c:chart>${heading}<c:plotArea>${plot}</c:plotArea></c:chart>
+    </c:chartSpace>`;
+}
+
+function chartBook(charts) {
+  const anchors = charts.map((chart, index) => `
+    <xdr:twoCellAnchor>
+      <xdr:from><xdr:col>${index}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>0</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from>
+      <xdr:to><xdr:col>${index + 1}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>8</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to>
+      <xdr:graphicFrame>
+        <xdr:nvGraphicFramePr><xdr:cNvPr id="${index + 1}" name="${xmlText(chart.name)}"/></xdr:nvGraphicFramePr>
+        <a:graphic><a:graphicData><c:chart r:id="rId${index + 1}"/></a:graphicData></a:graphic>
+      </xdr:graphicFrame>
+    </xdr:twoCellAnchor>`).join("");
+  const rels = charts.map((chart, index) => (
+    `<Relationship Id="rId${index + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart" Target="../charts/chart${index + 1}.xml"/>`
+  )).join("");
+  const files = {
+    "xl/workbook.xml": `<?xml version="1.0" encoding="UTF-8"?>
+      <workbook xmlns="${MAIN}" xmlns:r="${REL}">
+        <sheets><sheet name="Charts" sheetId="1" r:id="rId1"/></sheets>
+      </workbook>`,
+    "xl/_rels/workbook.xml.rels": `<?xml version="1.0" encoding="UTF-8"?>
+      <Relationships xmlns="${PKG}">
+        <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+      </Relationships>`,
+    "xl/worksheets/sheet1.xml": `<?xml version="1.0" encoding="UTF-8"?>
+      <worksheet xmlns="${MAIN}" xmlns:r="${REL}"><sheetData/><drawing r:id="rId1"/></worksheet>`,
+    "xl/worksheets/_rels/sheet1.xml.rels": `<?xml version="1.0" encoding="UTF-8"?>
+      <Relationships xmlns="${PKG}">
+        <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing1.xml"/>
+      </Relationships>`,
+    "xl/drawings/drawing1.xml": `<?xml version="1.0" encoding="UTF-8"?>
+      <xdr:wsDr xmlns:xdr="${XDR}" xmlns:a="${A}" xmlns:r="${REL}" xmlns:c="${C}">${anchors}</xdr:wsDr>`,
+    "xl/drawings/_rels/drawing1.xml.rels": `<?xml version="1.0" encoding="UTF-8"?>
+      <Relationships xmlns="${PKG}">${rels}</Relationships>`,
+  };
+  charts.forEach((chart, index) => {
+    files[`xl/charts/chart${index + 1}.xml`] = chart.xml;
+    if (!chart.preview) return;
+    files[`xl/charts/_rels/chart${index + 1}.xml.rels`] = `<?xml version="1.0" encoding="UTF-8"?>
+      <Relationships xmlns="${PKG}">
+        <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/preview${index}.png"/>
+      </Relationships>`;
+    files[`xl/media/preview${index}.png`] = PNG;
+  });
+  const objects = CellObjects.extract(readWorkbook(packageFiles(files)));
+  return Object.fromEntries(objects.sheets[0].items.map((item) => [item.name, item]));
+}
+
+function marked(svg, tag) {
+  return [...svg.matchAll(new RegExp(`<${tag}\\b([^>]*)\\/?>`, "g"))].map((match) => {
+    const attrs = {};
+    for (const part of match[1].matchAll(/([\w:-]+)="([^"]*)"/g)) attrs[part[1]] = part[2];
+    return attrs;
+  }).filter((attrs) => "data-value" in attrs || "data-series" in attrs);
+}
+
+test("cached chart series draw bar, line, and pie charts", () => {
+  const many = Array.from({ length: 241 }, (_, index) => index + 1);
+  const items = chartBook([
+    {
+      name: "Columns",
+      xml: chartSpace(`<c:barChart><c:barDir val="col"/><c:grouping val="clustered"/>
+        ${chartSeries({ name: "East", cats: ["Jan", "Feb"], values: [10, 30], order: 0 })}
+        ${chartSeries({ name: "West", cats: ["Jan", "Feb"], values: [5, 15], order: 1 })}
+        </c:barChart>`, "Sales"),
+    },
+    {
+      name: "Gap",
+      xml: chartSpace(`<c:barChart><c:barDir val="col"/>
+        ${chartSeries({ name: "East", cats: ["Jan", "Feb", "Mar"], values: [10, null, 30] })}
+        </c:barChart>`),
+    },
+    {
+      name: "Bars",
+      xml: chartSpace(`<c:barChart><c:barDir val="bar"/><c:grouping val="clustered"/>
+        ${chartSeries({ name: "East", cats: ["Jan", "Feb"], values: [1, 3] })}
+        </c:barChart>`),
+    },
+    {
+      name: "Stacked",
+      xml: chartSpace(`<c:barChart><c:barDir val="col"/><c:grouping val="stacked"/>
+        ${chartSeries({ name: "East", cats: ["Jan"], values: [2], order: 0 })}
+        ${chartSeries({ name: "West", cats: ["Jan"], values: [2], order: 1 })}
+        </c:barChart>`),
+    },
+    {
+      name: "Share",
+      xml: chartSpace(`<c:barChart><c:barDir val="col"/><c:grouping val="percentStacked"/>
+        ${chartSeries({ name: "East", cats: ["Jan", "Feb"], values: [1, 1], order: 0 })}
+        ${chartSeries({ name: "West", cats: ["Jan", "Feb"], values: [3, 1], order: 1 })}
+        </c:barChart>`),
+    },
+    {
+      name: "Trend",
+      xml: chartSpace(`<c:lineChart><c:grouping val="standard"/>
+        ${chartSeries({
+          tx: `<c:strRef><c:strCache><c:pt idx="0"><c:v>Cached</c:v></c:pt></c:strCache></c:strRef>`,
+          cats: ["Jan", "Feb"],
+          values: [0, 10],
+        })}
+        </c:lineChart>`),
+    },
+    {
+      name: "Broken",
+      xml: chartSpace(`<c:lineChart>
+        ${chartSeries({ name: "East", cats: ["Jan", "Feb", "Mar"], values: [1, null, 4] })}
+        </c:lineChart>`),
+    },
+    {
+      name: "Combo",
+      xml: chartSpace(`<c:barChart><c:barDir val="col"/><c:grouping val="clustered"/>
+        ${chartSeries({ name: "East", cats: ["Jan"], values: [10] })}
+        </c:barChart>
+        <c:lineChart><c:grouping val="standard"/>
+        ${chartSeries({ name: "West", cats: ["Jan"], values: [30] })}
+        </c:lineChart>`),
+    },
+    {
+      name: "Parts",
+      xml: chartSpace(`<c:pieChart>
+        ${chartSeries({ name: "East", cats: ["A<B & C", "Feb"], values: [1, 3] })}
+        </c:pieChart>`),
+    },
+    {
+      name: "Whole",
+      xml: chartSpace(`<c:pieChart>${chartSeries({ name: "East", cats: ["Only"], values: [5] })}</c:pieChart>`),
+    },
+    {
+      name: "Ring",
+      xml: chartSpace(`<c:doughnutChart>
+        ${chartSeries({ name: "East", cats: ["Jan", "Feb"], values: [1, 1] })}
+        </c:doughnutChart>`),
+    },
+    {
+      name: "Flat",
+      xml: chartSpace(`<c:bar3DChart><c:barDir val="col"/>
+        ${chartSeries({ name: "East", cats: ["Jan"], values: [4] })}
+        </c:bar3DChart>`),
+    },
+    {
+      name: "Ordered",
+      xml: chartSpace(`<c:barChart><c:barDir val="col"/>
+        ${chartSeries({ name: "Second", cats: ["Jan"], values: [1], order: 1 })}
+        ${chartSeries({ name: "First", cats: ["Jan"], values: [9], order: 0 })}
+        </c:barChart>`),
+    },
+    {
+      name: "Stored",
+      xml: chartSpace(`<c:barChart><c:barDir val="col"/>
+        ${chartSeries({ name: "East", cats: ["Jan"], values: [4], formula: "SUM(1,999)" })}
+        </c:barChart>`, "Kept"),
+    },
+    {
+      name: "Long",
+      xml: chartSpace(`<c:lineChart>
+        ${chartSeries({ name: "East", values: many })}
+        </c:lineChart>`),
+    },
+    {
+      name: "Previewed",
+      preview: true,
+      xml: chartSpace(`<c:barChart><c:barDir val="col"/>
+        ${chartSeries({ name: "East", cats: ["Jan"], values: [8] })}
+        </c:barChart>
+        <a:blip r:embed="rId1"/>`),
+    },
+    {
+      name: "Negative",
+      xml: chartSpace(`<c:pieChart>${chartSeries({ name: "East", cats: ["Jan", "Feb"], values: [1, -2] })}</c:pieChart>`),
+    },
+    {
+      name: "EmptyPie",
+      xml: chartSpace(`<c:pieChart>${chartSeries({ name: "East", cats: ["Jan", "Feb"], values: [0, 0] })}</c:pieChart>`),
+    },
+    {
+      name: "NoCache",
+      xml: chartSpace(`<c:barChart><c:ser><c:tx><c:v>East</c:v></c:tx><c:val><c:numRef><c:f>Sheet1!$B$2</c:f><c:numCache><c:ptCount val="0"/></c:numCache></c:numRef></c:val></c:ser></c:barChart>`),
+    },
+    {
+      name: "Area",
+      xml: chartSpace(`<c:areaChart>${chartSeries({ name: "East", cats: ["Jan"], values: [6] })}</c:areaChart>`),
+    },
+  ]);
+
+  assert.equal(items.Columns.chartData.kind, "bar");
+  assert.equal(items.Columns.chartData.title, "Sales");
+  assert.deepEqual(data(items.Columns.chartData.categories), ["Jan", "Feb"]);
+  assert.deepEqual(data(items.Columns.chartData.series.map((series) => series.name)), ["East", "West"]);
+  assert.deepEqual(data(items.Columns.chartData.series[0].values), [10, 30]);
+  const columns = marked(CellObjects.chartSvg(items.Columns.chartData), "rect");
+  const eastJan = columns.find((bar) => bar["data-series"] === "0" && bar["data-index"] === "0");
+  const eastFeb = columns.find((bar) => bar["data-series"] === "0" && bar["data-index"] === "1");
+  assert.ok(Math.abs(Number(eastJan.height) / Number(eastFeb.height) - 10 / 30) < 0.02);
+
+  assert.deepEqual(data(items.Gap.chartData.series[0].values), [10, null, 30]);
+  const gap = marked(CellObjects.chartSvg(items.Gap.chartData), "rect");
+  assert.equal(gap.some((bar) => bar["data-index"] === "1"), false);
+
+  assert.equal(items.Bars.chartData.horizontal, true);
+  const horizontal = marked(CellObjects.chartSvg(items.Bars.chartData), "rect");
+  const narrow = horizontal.find((bar) => bar["data-value"] === "1");
+  const wide = horizontal.find((bar) => bar["data-value"] === "3");
+  assert.ok(Math.abs(Number(narrow.width) / Number(wide.width) - 1 / 3) < 0.02);
+
+  const stacked = marked(CellObjects.chartSvg(items.Stacked.chartData), "rect");
+  const lower = stacked.find((bar) => bar["data-series"] === "0");
+  const upper = stacked.find((bar) => bar["data-series"] === "1");
+  assert.equal(lower.height, upper.height);
+  assert.ok(Number(upper.y) < Number(lower.y));
+
+  const share = marked(CellObjects.chartSvg(items.Share.chartData), "rect");
+  const small = share.find((bar) => bar["data-series"] === "0" && bar["data-index"] === "0");
+  const large = share.find((bar) => bar["data-series"] === "1" && bar["data-index"] === "0");
+  const left = share.find((bar) => bar["data-series"] === "0" && bar["data-index"] === "1");
+  const right = share.find((bar) => bar["data-series"] === "1" && bar["data-index"] === "1");
+  assert.ok(Math.abs(Number(small.height) / Number(large.height) - 1 / 3) < 0.02);
+  assert.ok(Math.abs(Number(left.height) - Number(right.height)) < 0.2);
+  assert.ok(Math.abs((Number(small.height) + Number(large.height)) - (Number(left.height) + Number(right.height))) < 0.3);
+
+  assert.equal(items.Trend.chartData.kind, "line");
+  assert.equal(items.Trend.chartData.series[0].name, "Cached");
+  const trend = CellObjects.chartSvg(items.Trend.chartData).match(/points="([^"]+)"/)[1]
+    .split(" ").map((pair) => Number(pair.split(",")[1]));
+  assert.ok(trend[1] < trend[0]);
+
+  const broken = CellObjects.chartSvg(items.Broken.chartData).match(/<polyline\b/g);
+  assert.equal(broken.length, 2);
+
+  assert.equal(items.Combo.chartData.series.map((series) => series.kind).join(","), "bar,line");
+  const comboSvg = CellObjects.chartSvg(items.Combo.chartData);
+  const comboBar = marked(comboSvg, "rect").find((bar) => bar["data-value"] === "10");
+  const comboLine = Number(comboSvg.match(/points="([^"]+)"/)[1].split(",")[1]);
+  assert.ok(comboLine < Number(comboBar.y));
+
+  assert.equal(items.Parts.chartData.kind, "pie");
+  const pie = CellObjects.chartSvg(items.Parts.chartData);
+  assert.match(pie, /A&lt;B &amp; C/);
+  assert.equal(pie.includes("A<B"), false);
+  const slices = marked(pie, "path");
+  assert.equal(slices.find((slice) => slice["data-value"] === "1").d.includes(" 0 0 1 "), true);
+  assert.equal(slices.find((slice) => slice["data-value"] === "3").d.includes(" 0 1 1 "), true);
+  assert.match(CellObjects.chartSvg(items.Whole.chartData), /<circle\b/);
+  assert.equal(items.Ring.chartData.kind, "pie");
+  assert.equal(marked(CellObjects.chartSvg(items.Ring.chartData), "path").length, 2);
+  assert.equal(items.Flat.chartData.kind, "bar");
+  assert.deepEqual(data(items.Ordered.chartData.series.map((series) => series.name)), ["First", "Second"]);
+
+  assert.deepEqual(data(items.Stored.chartData.series[0].values), [4]);
+  assert.equal(CellObjects.chartSvg(items.Stored.chartData).includes("999"), false);
+  assert.equal(items.Long.chartData.truncated, true);
+  assert.equal(items.Long.chartData.series[0].values.length, 240);
+  assert.equal(items.Long.chartData.series[0].values[239], 240);
+  assert.match(CellObjects.chartSvg(items.Long.chartData), /Not every cached point is shown/);
+
+  assert.equal(items.Previewed.type, "image");
+  assert.equal(items.Previewed.chart, true);
+  assert.equal(items.Previewed.chartData, undefined);
+  for (const name of ["Negative", "EmptyPie", "NoCache", "Area"]) {
+    assert.equal(items[name].type, "chart");
+    assert.equal(items[name].chartData, undefined);
+  }
+});

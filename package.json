@@ -5,13 +5,13 @@
   "description": "Offline CSV, Excel and HanCell viewer",
   "scripts": {
     "tauri": "tauri",
-    "test": "node --test test/",
+    "test": "node --test test/parsers.test.mjs test/sheet-logic.test.mjs",
     "desktop:dev": "tauri dev",
     "desktop:build": "tauri build --config src-tauri/tauri.local.conf.json",
     "desktop:build:release": "tauri build"
   },
   "devDependencies": {
-    "@tauri-apps/cli": "2.11.5",
+    "@tauri-apps/cli": "2.13.1",
     "@xmldom/xmldom": "^0.9.12"
   }
 }

@@ -74,7 +74,7 @@ npm run desktop:build
 
 The Windows installer (`-setup.exe`) is written to `src-tauri/target/release/bundle/nsis/`. This local build does not create update signatures; use the release script below for a signed update. The app embeds the same `docs` files as the web version. To regenerate the icons, install Pillow and run `python scripts/generate_icons.py`.
 
-The NSIS installer uses a template based on Tauri CLI 2.11.5 at `src-tauri/windows/installer.nsi`. It keeps the original uninstall registry identity while using the English display name. Review this template when upgrading the Tauri CLI.
+The NSIS installer uses a template based on Tauri CLI 2.13.1 at `src-tauri/windows/installer.nsi`. It keeps the original uninstall registry identity while using the English display name. Review this template when upgrading the Tauri CLI. Dependabot may open npm and Cargo updates; those pull requests stay for review, especially when the Tauri CLI changes.
 
 The installed app checks GitHub Releases when it starts. If a newer version exists, it downloads and verifies the update, then offers an **Install update** button. You can also select **Check for updates** in the app. The first updater-enabled release must be installed manually by users of version 0.1.3 or earlier.
 
@@ -94,11 +94,11 @@ GitHub Pages serves the `docs` directory from `main`. Pushing changes to `docs` 
 
 ## Development
 
-The interface uses static HTML, CSS, and JavaScript with a Tauri 2 desktop shell. `docs/index.html` defines the page, `docs/style.css` styles it, and `docs/app.js` handles file parsing and grid rendering. Windows app settings are in `src-tauri/tauri.conf.json`. Check both the web and installed app after changing the interface.
+The interface uses static HTML, CSS, and JavaScript with a Tauri 2 desktop shell. `docs/index.html` defines the page, `docs/style.css` styles it, and `docs/app.js` handles file parsing and grid rendering. Shared address, copy, outline, filter, and pivot helpers live in `docs/sheet-logic.js`. Windows app settings are in `src-tauri/tauri.conf.json`. Check both the web and installed app after changing the interface.
 
 Write code comments and primary documentation in English. Keep Korean translations in the corresponding `.ko.md` files.
 
-Run `npm test` before submitting a change. The tests build small spreadsheet packages and check formatting, formula conditional rules, drawings, filters, frozen panes, validation, and sheet visibility. To audit a directory of HanCell files, run `node scripts/audit-cell.mjs "path/to/folder"`. The report includes document, sheet, and formula counts and open errors without printing cell values.
+Run `npm test` before submitting a change. The tests build small spreadsheet packages and check formatting, formula conditional rules, drawings, filters, frozen panes, validation, and sheet visibility. They also check the shared address, copy, outline, filter, and pivot helpers. To audit a directory of HanCell files, run `node scripts/audit-cell.mjs "path/to/folder"`. The report includes document, sheet, and formula counts and open errors without printing cell values.
 
 Spreadsheet parsing uses [SheetJS Community Edition 0.20.3](https://docs.sheetjs.com/docs/miscellany/formats/). Its browser bundle is included at `docs/vendor/xlsx.full.min.js`, with the Apache-2.0 license at `docs/vendor/LICENSE.sheetjs.txt`.
 

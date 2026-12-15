@@ -1,6 +1,18 @@
 (() => {
   "use strict";
 
+  const {
+    columnName,
+    parseAddress,
+    splitSheetAddress,
+    formulaSheetName,
+    rowsToTsv,
+    buildGroups,
+    groupStartsCollapsed,
+    coveredByCollapsed,
+    manualHiddenFlags,
+  } = window.SheetLogic;
+
   const ROW_HEIGHT = 34;
   const COL_WIDTH = 150;
   const MIN_COL_WIDTH = 26;
@@ -146,14 +158,6 @@
 
   function countLabel(count, singular, plural = `${singular}s`) {
     return `${count.toLocaleString("en-US")} ${count === 1 ? singular : plural}`;
-  }
-
-  function columnName(index) {
-    let name = "";
-    for (let n = index + 1; n > 0; n = Math.floor((n - 1) / 26)) {
-      name = String.fromCharCode(65 + ((n - 1) % 26)) + name;
-    }
-    return name;
   }
 
   function selectionBounds() {
@@ -307,53 +311,6 @@
     for (const hidden of state.rowConcealed) if (hidden) rows++;
     for (const hidden of state.colConcealed) if (hidden) cols++;
     return { rows, cols };
-  }
-
-  function buildGroups(levels, summaryAfter) {
-    const groups = [];
-    for (let i = 0; i < levels.length; i++) {
-      const level = levels[i] || 0;
-      const neighbor = summaryAfter ? i - 1 : i + 1;
-      if (neighbor < 0 || neighbor >= levels.length) continue;
-      if ((levels[neighbor] || 0) <= level) continue;
-      let start;
-      let end;
-      if (summaryAfter) {
-        end = i - 1;
-        start = end;
-        while (start > 0 && (levels[start - 1] || 0) > level) start--;
-      } else {
-        start = i + 1;
-        end = start;
-        while (end + 1 < levels.length && (levels[end + 1] || 0) > level) end++;
-      }
-      groups.push({ summary: i, start, end, level: level + 1 });
-    }
-    return groups;
-  }
-
-  function groupStartsCollapsed(group, levels, fileHidden, collapsedSummaries) {
-    if (collapsedSummaries) return collapsedSummaries.has(group.summary);
-    const immediate = [];
-    for (let index = group.start; index <= group.end; index++)
-      if ((levels[index] || 0) === group.level) immediate.push(index);
-    if (!immediate.length || !immediate.every((index) => fileHidden[index])) return false;
-    if (fileHidden[group.summary] && (levels[group.summary] || 0) > 0) return false;
-    return true;
-  }
-
-  function coveredByCollapsed(length, groups, collapsed) {
-    const flags = Array(length).fill(false);
-    groups.forEach((group, index) => {
-      if (!collapsed[index]) return;
-      const end = Math.min(group.end, length - 1);
-      for (let cursor = group.start; cursor <= end; cursor++) flags[cursor] = true;
-    });
-    return flags;
-  }
-
-  function manualHiddenFlags(fileHidden, covered) {
-    return fileHidden.map((hidden, index) => Boolean(hidden) && !covered[index]);
   }
 
   function applyOutlineFlags() {
@@ -1882,41 +1839,6 @@
     return match ? String(match.Ref) : "";
   }
 
-  function splitSheetAddress(text) {
-    if (text.startsWith("'")) {
-      let name = "";
-      for (let i = 1; i < text.length; i++) {
-        if (text[i] === "'") {
-          if (text[i + 1] === "'") {
-            name += "'";
-            i++;
-            continue;
-          }
-          if (text[i + 1] !== "!") return null;
-          return { sheetName: name, ref: text.slice(i + 2) };
-        }
-        name += text[i];
-      }
-      return null;
-    }
-    const bang = text.indexOf("!");
-    if (bang < 0) return { sheetName: null, ref: text };
-    return { sheetName: text.slice(0, bang), ref: text.slice(bang + 1) };
-  }
-
-  function parseAddress(ref) {
-    const cleaned = ref.replace(/\$/g, "");
-    if (!/^[A-Za-z]{1,3}[1-9][0-9]{0,6}(?::[A-Za-z]{1,3}[1-9][0-9]{0,6})?$/.test(cleaned))
-      return null;
-    try {
-      if (cleaned.includes(":")) return XLSX.utils.decode_range(cleaned);
-      const cell = XLSX.utils.decode_cell(cleaned);
-      return { s: cell, e: cell };
-    } catch {
-      return null;
-    }
-  }
-
   function resolveLocation(raw) {
     let text = raw.trim();
     if (!text) return { error: "empty" };
@@ -2556,15 +2478,11 @@
     const rows = [];
     for (let r = bounds.firstRow; r <= bounds.lastRow; r++) {
       const values = [];
-      for (let c = bounds.firstCol; c <= bounds.lastCol; c++) {
-        const value = displayText(state.sheet[`${columnName(c)}${r + 1}`]);
-        values.push(
-          /[\t\r\n"]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value,
-        );
-      }
-      rows.push(values.join("\t"));
+      for (let c = bounds.firstCol; c <= bounds.lastCol; c++)
+        values.push(displayText(state.sheet[`${columnName(c)}${r + 1}`]));
+      rows.push(values);
     }
-    event.clipboardData.setData("text/plain", rows.join("\r\n"));
+    event.clipboardData.setData("text/plain", rowsToTsv(rows));
     event.preventDefault();
     showToast(`Copied ${countLabel(cellCount, "cell")}.`, false, 2000);
   }
@@ -2650,11 +2568,6 @@
     let r = Math.max(0, Math.min(state.rowCount - 1, rowAtOffset(gridY)));
     while (r < state.rowCount - 1 && state.rowHeights[r] === 0) r++;
     return r;
-  }
-
-  function formulaSheetName(name) {
-    const simple = /^[\p{L}_][\p{L}\p{N}._]*$/u.test(name) && !parseAddress(name);
-    return simple ? name : `'${name.replaceAll("'", "''")}'`;
   }
 
   function matchLocation(entry) {

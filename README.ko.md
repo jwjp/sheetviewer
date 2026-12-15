@@ -73,7 +73,7 @@ npm run desktop:build
 
 완료되면 `src-tauri/target/release/bundle/nsis/`에 Windows 설치 파일(`-setup.exe`)이 생성됩니다. 이 로컬 빌드에는 업데이트 서명이 포함되지 않으므로 업데이트 배포에는 아래 릴리스 스크립트를 사용하세요. 앱 화면은 웹 버전과 동일한 `docs` 파일을 내장합니다. 아이콘을 변경하려면 Pillow를 설치한 뒤 `python scripts/generate_icons.py`를 실행하세요.
 
-NSIS 설치 프로그램은 Tauri CLI 2.11.5를 바탕으로 한 `src-tauri/windows/installer.nsi` 템플릿을 사용합니다. 영어 표시 이름을 쓰면서 기존 제거 프로그램의 등록 식별자를 유지합니다. Tauri CLI를 업그레이드할 때 이 템플릿을 검토하세요.
+NSIS 설치 프로그램은 Tauri CLI 2.13.1을 바탕으로 한 `src-tauri/windows/installer.nsi` 템플릿을 사용합니다. 영어 표시 이름을 쓰면서 기존 제거 프로그램의 등록 식별자를 유지합니다. Tauri CLI를 업그레이드할 때 이 템플릿을 검토하세요. Dependabot이 npm과 Cargo 업데이트를 열 수 있으며, 그 풀 리퀘스트는 자동으로 머지하지 않습니다. Tauri CLI가 바뀌면 특히 템플릿을 다시 대조하세요.
 
 설치 앱은 실행할 때 GitHub Releases에서 새 버전을 확인합니다. 새 버전이 있으면 자동으로 내려받아 서명을 검증한 뒤 **업데이트 설치** 버튼을 표시합니다. 앱의 **업데이트 확인** 버튼으로 직접 확인할 수도 있습니다. 0.1.3 이하 버전을 사용 중이라면 업데이트 기능이 들어간 첫 버전은 한 번 직접 설치해야 합니다.
 
@@ -93,11 +93,11 @@ Tauri 업데이트 서명은 Windows 코드 서명과 별개입니다. 업데이
 
 ## 개발
 
-정적 HTML/CSS/JavaScript 화면과 Tauri 2 데스크톱 셸로 구성됩니다. 화면은 `docs/index.html`, 스타일은 `docs/style.css`, 파일 처리와 표 렌더링은 `docs/app.js`에 있습니다. Windows 앱 설정은 `src-tauri/tauri.conf.json`에 있습니다. 화면 변경 후 웹과 설치 앱을 모두 확인하세요.
+정적 HTML/CSS/JavaScript 화면과 Tauri 2 데스크톱 셸로 구성됩니다. 화면은 `docs/index.html`, 스타일은 `docs/style.css`, 파일 처리와 표 렌더링은 `docs/app.js`에 있습니다. 주소, 복사, 그룹, 필터, 피벗의 공통 계산은 `docs/sheet-logic.js`에 있습니다. Windows 앱 설정은 `src-tauri/tauri.conf.json`에 있습니다. 화면 변경 후 웹과 설치 앱을 모두 확인하세요.
 
 코드 주석과 기본 문서는 영어로 작성하고, 한국어 번역은 해당 `.ko.md` 파일에 유지합니다.
 
-변경을 보내기 전에 `npm test`를 실행하세요. 테스트는 작은 스프레드시트 패키지를 만들어 서식, 수식 조건부 서식, 그림, 필터, 틀 고정, 데이터 유효성, 시트 숨김을 확인합니다. 한셀 폴더를 일괄 검사하려면 `node scripts/audit-cell.mjs "한셀 파일 폴더"`를 실행하세요. 이 명령은 셀 값은 출력하지 않고 문서·시트·수식 수와 열기 오류만 보고합니다.
+변경을 보내기 전에 `npm test`를 실행하세요. 테스트는 작은 스프레드시트 패키지를 만들어 서식, 수식 조건부 서식, 그림, 필터, 틀 고정, 데이터 유효성, 시트 숨김을 확인합니다. 주소, 복사, 그룹, 필터, 피벗의 공통 계산도 함께 확인합니다. 한셀 폴더를 일괄 검사하려면 `node scripts/audit-cell.mjs "한셀 파일 폴더"`를 실행하세요. 이 명령은 셀 값은 출력하지 않고 문서·시트·수식 수와 열기 오류만 보고합니다.
 
 변경 사항은 [변경 기록](CHANGELOG.ko.md)에서 확인할 수 있습니다.
 

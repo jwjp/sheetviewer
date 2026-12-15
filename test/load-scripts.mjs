@@ -24,7 +24,7 @@ const context = vm.createContext({
 });
 context.window = context;
 
-for (const path of ["docs/cell-objects.js", "docs/cell-styles.js"]) {
+for (const path of ["docs/sheet-logic.js", "docs/cell-objects.js", "docs/cell-styles.js"]) {
   vm.runInContext(readFileSync(new URL(`../${path}`, import.meta.url), "utf8"), context, { filename: path });
 }
 

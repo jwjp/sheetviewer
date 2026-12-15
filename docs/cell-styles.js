@@ -867,44 +867,6 @@
     }
   }
 
-  const FILTER_CRITERIA = ["top10", "dynamicFilter", "colorFilter", "iconFilter"];
-  const DYNAMIC_FILTERS = {
-    aboveAverage: "above average",
-    belowAverage: "below average",
-    tomorrow: "tomorrow",
-    today: "today",
-    yesterday: "yesterday",
-    nextWeek: "next week",
-    thisWeek: "this week",
-    lastWeek: "last week",
-    nextMonth: "next month",
-    thisMonth: "this month",
-    lastMonth: "last month",
-    nextQuarter: "next quarter",
-    thisQuarter: "this quarter",
-    lastQuarter: "last quarter",
-    nextYear: "next year",
-    thisYear: "this year",
-    lastYear: "last year",
-    yearToDate: "year to date",
-    Q1: "Q1",
-    Q2: "Q2",
-    Q3: "Q3",
-    Q4: "Q4",
-    M1: "January",
-    M2: "February",
-    M3: "March",
-    M4: "April",
-    M5: "May",
-    M6: "June",
-    M7: "July",
-    M8: "August",
-    M9: "September",
-    M10: "October",
-    M11: "November",
-    M12: "December",
-  };
-
   function filterRange(ref) {
     if (!ref || typeof ref !== "string") return null;
     try {
@@ -923,140 +885,17 @@
     return { r1, r2 };
   }
 
-  function columnIsFiltering(column) {
-    if (FILTER_CRITERIA.some((name) => child(column, name))) return true;
-    const filters = child(column, "filters");
-    if (filters && (flagSet(filters.getAttribute("blank")) ||
-        children(filters, "filter").length || children(filters, "dateGroupItem").length))
-      return true;
-    const custom = child(column, "customFilters");
-    return Boolean(custom && children(custom, "customFilter").length);
-  }
-
-  function cleanFilterText(value) {
-    const text = String(value ?? "").replace(/\s+/g, " ").trim();
-    if (!text) return "";
-    return text.length > 40 ? `${text.slice(0, 39)}…` : text;
-  }
-
-  function joinOr(items) {
-    if (items.length <= 1) return items[0] || "";
-    if (items.length === 2) return `${items[0]} or ${items[1]}`;
-    return `${items.slice(0, -1).join(", ")}, or ${items.at(-1)}`;
-  }
-
-  function headerLabel(sheet, row, col) {
-    const cell = sheet?.[XLSX.utils.encode_cell({ r: row, c: col })];
-    return cleanFilterText(cell?.w ?? cell?.v ?? "") || `Column ${XLSX.utils.encode_col(col)}`;
-  }
-
-  function dateGroupText(item) {
-    const year = item.getAttribute("year");
-    const month = item.getAttribute("month");
-    const day = item.getAttribute("day");
-    const parts = [];
-    if (year) parts.push(year);
-    if (month) parts.push(String(month).padStart(2, "0"));
-    if (day) parts.push(String(day).padStart(2, "0"));
-    let text = parts.join("-");
-    const hour = item.getAttribute("hour");
-    const minute = item.getAttribute("minute");
-    if (hour) {
-      const time = [hour, minute].filter(Boolean).map((part) => String(part).padStart(2, "0")).join(":");
-      text = text ? `${text} ${time}` : time;
-    }
-    return text;
-  }
-
-  function valueList(filters) {
-    const items = [];
-    if (flagSet(filters.getAttribute("blank"))) items.push("blank");
-    for (const item of children(filters, "filter")) {
-      const text = cleanFilterText(item.getAttribute("val"));
-      if (text) items.push(text);
-    }
-    for (const item of children(filters, "dateGroupItem")) {
-      const text = dateGroupText(item);
-      if (text) items.push(text);
-    }
-    if (items.length > 4) {
-      const extra = items.length - 3;
-      return joinOr([...items.slice(0, 3), `${extra} more`]);
-    }
-    return joinOr(items);
-  }
-
-  function customClause(filter) {
-    const words = {
-      equal: "is",
-      notEqual: "is not",
-      greaterThan: "is greater than",
-      greaterThanOrEqual: "is at least",
-      lessThan: "is less than",
-      lessThanOrEqual: "is at most",
-    };
-    const phrase = words[filter.getAttribute("operator") || "equal"] || "is";
-    return `${phrase} ${cleanFilterText(filter.getAttribute("val"))}`.trim();
-  }
-
-  function describeColumn(sheet, range, column) {
-    const colId = Number(column.getAttribute("colId"));
-    // colId counts from the first column of the filter, not from column A.
-    const col = range.s.c + (Number.isFinite(colId) ? colId : 0);
-    const header = headerLabel(sheet, range.s.r, col);
-    const filters = child(column, "filters");
-    if (filters) {
-      const list = valueList(filters);
-      return list ? `${header} is ${list}` : "";
-    }
-    const custom = child(column, "customFilters");
-    if (custom) {
-      const clauses = children(custom, "customFilter").map(customClause).filter(Boolean);
-      if (!clauses.length) return "";
-      const joiner = flagSet(custom.getAttribute("and")) ? " and " : " or ";
-      return `${header} ${clauses.join(joiner)}`;
-    }
-    const top = child(column, "top10");
-    if (top) {
-      const which = top.getAttribute("top") == null || flagSet(top.getAttribute("top")) ? "top" : "bottom";
-      const percent = flagSet(top.getAttribute("percent")) ? "%" : "";
-      return `${header} is the ${which} ${top.getAttribute("val") || ""}${percent}`.trim();
-    }
-    const dynamic = child(column, "dynamicFilter");
-    if (dynamic) {
-      const label = DYNAMIC_FILTERS[dynamic.getAttribute("type")];
-      return label ? `${header} is ${label}` : `${header} has a dynamic filter`;
-    }
-    const color = child(column, "colorFilter");
-    if (color) {
-      const font = color.getAttribute("cellColor") === "0" || color.getAttribute("cellColor") === "false";
-      return `${header} has a ${font ? "font-color" : "fill"} filter`;
-    }
-    if (child(column, "iconFilter")) return `${header} has an icon filter`;
-    return "";
-  }
-
-  function describeFilter(sheet, filter, range) {
-    const parts = [];
-    for (const column of children(filter, "filterColumn")) {
-      if (!columnIsFiltering(column)) continue;
-      const text = describeColumn(sheet, range, column);
-      if (text) parts.push(text);
-    }
-    return parts.join(", and ");
-  }
-
   // SheetJS keeps the filter range, but not the criteria that hide rows.
   function activeFilterSpans(xml, sheet) {
     if (!xml) return [];
     const spans = [];
     for (const filter of xml.getElementsByTagNameNS(MAIN, "autoFilter")) {
       const columns = children(filter, "filterColumn");
-      if (!columns.some(columnIsFiltering)) continue;
+      if (!columns.some(SheetLogic.columnIsFiltering)) continue;
       const range = filterRange(filter.getAttribute("ref"));
       if (!range || range.e.r < range.s.r + 1) continue;
       const span = { r1: range.s.r + 1, r2: range.e.r };
-      const summary = describeFilter(sheet, filter, range);
+      const summary = SheetLogic.describeFilter(sheet, filter, range);
       if (summary) span.summary = summary;
       spans.push(span);
     }
@@ -1313,13 +1152,6 @@
     return text.length > limit ? `${text.slice(0, limit - 1)}…` : text;
   }
 
-  function pivotRange(ref) {
-    if (!ref || typeof ref !== "string") return "";
-    const text = ref.replace(/\$/g, "").trim();
-    if (!/^[A-Za-z]{1,3}[0-9]{1,7}(?::[A-Za-z]{1,3}[0-9]{1,7})?$/.test(text)) return "";
-    return text.toUpperCase();
-  }
-
   function firstNamed(xml, name) {
     if (!xml) return null;
     return xml.getElementsByTagNameNS(MAIN, name)[0]
@@ -1338,7 +1170,7 @@
     if (!sheet) return null;
     if (sheet.getAttributeNS(REL, "id")) return { kind: "external" };
     const defined = cleanLabel(sheet.getAttribute("name"), 40);
-    const ref = pivotRange(sheet.getAttribute("ref"));
+    const ref = SheetLogic.pivotRange(sheet.getAttribute("ref"));
     const sheetName = cleanLabel(sheet.getAttribute("sheet"), 31);
     if (sheetName || ref) return { kind: "sheet", sheet: sheetName, ref };
     if (defined) return { kind: "name", name: defined };
@@ -1398,7 +1230,7 @@
           const location = child(definition, "location");
           found.push({
             name: cleanLabel(definition.getAttribute("name"), 40),
-            ref: pivotRange(location?.getAttribute("ref")),
+            ref: SheetLogic.pivotRange(location?.getAttribute("ref")),
             source: sourceForPivot(files, target, definition.getAttribute("cacheId"), caches),
           });
         }

@@ -1,4 +1,7 @@
 version: 2
+# Review dependency pull requests by hand. Do not auto-merge them.
+# A Tauri CLI update can change the NSIS template, and
+# src-tauri/windows/installer.nsi has to be diffed against that template.
 updates:
   - package-ecosystem: github-actions
     directory: /
@@ -6,4 +9,24 @@ updates:
       interval: monthly
     groups:
       github-actions:
+        patterns: ["*"]
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 5
+    labels:
+      - dependencies
+    groups:
+      npm:
+        patterns: ["*"]
+  - package-ecosystem: cargo
+    directory: /src-tauri
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 5
+    labels:
+      - dependencies
+    groups:
+      cargo:
         patterns: ["*"]

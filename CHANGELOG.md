@@ -5,6 +5,7 @@
 ## Unreleased
 
 - Draw a bar, line, or pie chart from cached series values when a chart has no preview image. The workbook is not recalculated.
+- Read CSV, TSV, and TXT files past 100,000 rows, up to the first 1,000,000 rows. The rows are parsed without building a workbook cell for each value. Excel files still show the first 100,000 rows.
 
 ## 0.1.29 — Clearer sheets
 

@@ -21,6 +21,7 @@
   const MAX_ROW_HEIGHT = 800;
   const ROW_LABEL_WIDTH = 62;
   const MAX_ROWS = 100000;
+  const MAX_TEXT_ROWS = 1000000;
   const MAX_COLS = 1024;
   const COL_OVERSCAN = 2;
   const MAX_FILE_BYTES = 30 * 1024 * 1024;
@@ -125,6 +126,7 @@
     showFormulasBySheet: [],
     zoom: 1,
     searchIndex: [],
+    searchTruncated: false,
     searchMatchCase: false,
     searchWholeCell: false,
     searchThisSheet: false,
@@ -742,6 +744,34 @@
     const sheets = [];
     for (const name of workbook.SheetNames) {
       const sheet = workbook.Sheets[name];
+      const text = sheet["!text"];
+      if (text) {
+        if (text.storedValues > MAX_ROWS) {
+          sheets.push(null);
+          continue;
+        }
+        const entries = [];
+        for (let r = 0; r < text.rows.length; r += 1) {
+          const row = text.rows[r];
+          if (!row) continue;
+          for (let c = 0; c < row.length; c += 1) {
+            const value = row[c];
+            if (!value) continue;
+            entries.push({
+              address: `${columnName(c)}${r + 1}`,
+              r,
+              c,
+              value,
+              valueFold: value.toLocaleLowerCase(),
+              formula: "",
+              formulaFold: "",
+            });
+          }
+          if (r % 5000 === 4999) await yieldToUi();
+        }
+        sheets.push(entries);
+        continue;
+      }
       const entries = [];
       for (const address of Object.keys(sheet)) {
         if (address[0] === "!") continue;
@@ -798,11 +828,28 @@
       let workbook;
       if (["csv", "tsv", "txt"].includes(ext)) {
         const contents = decodeCsv(buffer).replace(/^\uFEFF/, "");
-        workbook = await parseInWorker(contents, {
-          type: "string",
-          raw: true,
-          FS: detectDelimiter(contents, ext),
+        const delimiter = detectDelimiter(contents, ext);
+        const reader = window.CsvText.openReader(contents, delimiter, {
+          maxRows: MAX_TEXT_ROWS,
+          maxCols: MAX_COLS,
         });
+        let step;
+        do {
+          step = reader.read(20000);
+          if (!step.done) await yieldToUi();
+        } while (!step.done);
+        const parsed = reader.result();
+        const shownRows = Math.max(parsed.rows.length, 1);
+        const shownCols = Math.max(Math.min(parsed.cols, MAX_COLS), 1);
+        workbook = {
+          SheetNames: ["Sheet1"],
+          Sheets: {
+            Sheet1: {
+              "!ref": `A1:${columnName(shownCols - 1)}${shownRows}`,
+              "!text": parsed,
+            },
+          },
+        };
       } else {
         workbook = await parseInWorker(buffer, {
           type: "array",
@@ -908,13 +955,14 @@
     state.sheet = state.workbook.Sheets[name];
     state.threads = state.threadsBySheet[index] || new Map();
     state.pivots = state.pivotsBySheet[index] || [];
-    state.cellKeys = Object.keys(state.sheet).filter((key) => key[0] !== "!");
-    state.valueCellCount = 0;
+    const textGrid = state.sheet["!text"];
+    state.cellKeys = textGrid ? [] : Object.keys(state.sheet).filter((key) => key[0] !== "!");
+    state.valueCellCount = textGrid ? textGrid.storedValues : 0;
     state.filledCellCount = 0;
     state.statCells = [];
-    let maxRow = -1,
-      maxCol = -1;
-    for (const key of state.cellKeys) {
+    let maxRow = textGrid ? textGrid.totalRows - 1 : -1,
+      maxCol = textGrid ? textGrid.cols - 1 : -1;
+    if (!textGrid) for (const key of state.cellKeys) {
       const address = XLSX.utils.decode_cell(key);
       maxRow = Math.max(maxRow, address.r);
       maxCol = Math.max(maxCol, address.c);
@@ -931,7 +979,7 @@
           formatting?.backgroundBar)
         state.filledCellCount++;
     }
-    if (maxRow < 0 && state.sheet["!ref"]) {
+    if (!textGrid && maxRow < 0 && state.sheet["!ref"]) {
       try {
         const range = XLSX.utils.decode_range(state.sheet["!ref"]);
         maxRow = range.e.r;
@@ -959,7 +1007,8 @@
     const compactGrid = state.filledCellCount >= 20 && narrowColumns >= 12;
     state.compactGrid = compactGrid;
     state.rowHeight = compactGrid ? 26 : ROW_HEIGHT;
-    state.rowCount = Math.min(MAX_ROWS, Math.max(30, state.actualRows));
+    const rowCap = textGrid ? MAX_TEXT_ROWS : MAX_ROWS;
+    state.rowCount = Math.min(rowCap, Math.max(30, state.actualRows));
     state.colCount = Math.min(MAX_COLS, Math.max(12, state.actualCols));
     initializeRowOffsets();
     const sourceRows = state.sheet["!rows"] || [];
@@ -1032,6 +1081,7 @@
       elements.search.value = "";
       elements.searchCount.textContent = "";
       elements.searchCount.title = "";
+      state.searchTruncated = false;
     }
     $("sheetName").textContent = name;
     updateDimensionText();
@@ -1282,6 +1332,12 @@
 
   function cellByPosition(r, c) {
     if (!state.sheet || r < 0 || c < 0) return null;
+    const text = state.sheet["!text"];
+    if (text) {
+      const value = text.rows[r]?.[c];
+      if (!value) return null;
+      return { t: "s", v: value, w: value };
+    }
     return state.sheet[`${columnName(c)}${r + 1}`] || null;
   }
 
@@ -1298,7 +1354,7 @@
 
   function createGridCell(r, c, matchSet, bounds) {
     const address = `${columnName(c)}${r + 1}`;
-    const cell = state.sheet[address];
+    const cell = cellByPosition(r, c);
     const value = cellText(cell);
     const showingFormula = showFormulas() && formulaText(cell) !== "";
     const shown = showingFormula ? formulaText(cell) : value;
@@ -1729,13 +1785,23 @@
     let count = 0;
     let numeric = 0;
     let sum = 0;
-    for (const entry of state.statCells) {
-      if (entry.r < bounds.firstRow || entry.r > bounds.lastRow ||
-          entry.c < bounds.firstCol || entry.c > bounds.lastCol) continue;
-      count++;
-      if (entry.number != null) {
-        numeric++;
-        sum += entry.number;
+    const text = state.sheet["!text"];
+    if (text) {
+      for (let r = bounds.firstRow; r <= bounds.lastRow; r++) {
+        const row = text.rows[r];
+        if (!row) continue;
+        const last = Math.min(bounds.lastCol, row.length - 1);
+        for (let c = bounds.firstCol; c <= last; c++) if (row[c]) count++;
+      }
+    } else {
+      for (const entry of state.statCells) {
+        if (entry.r < bounds.firstRow || entry.r > bounds.lastRow ||
+            entry.c < bounds.firstCol || entry.c > bounds.lastCol) continue;
+        count++;
+        if (entry.number != null) {
+          numeric++;
+          sum += entry.number;
+        }
       }
     }
     const items = [];
@@ -1883,7 +1949,11 @@
     const sheet = state.workbook.Sheets[state.workbook.SheetNames[index]];
     let rows = 0;
     let cols = 0;
-    if (sheet?.["!ref"]) {
+    const text = sheet?.["!text"];
+    if (text) {
+      rows = text.totalRows;
+      cols = text.cols;
+    } else if (sheet?.["!ref"]) {
       try {
         const range = XLSX.utils.decode_range(sheet["!ref"]);
         rows = range.e.r + 1;
@@ -1893,7 +1963,7 @@
       }
     }
     return {
-      rows: Math.min(MAX_ROWS, Math.max(30, rows)),
+      rows: Math.min(text ? MAX_TEXT_ROWS : MAX_ROWS, Math.max(30, rows)),
       cols: Math.min(MAX_COLS, Math.max(12, cols)),
     };
   }
@@ -1972,7 +2042,7 @@
   function updateSelectionBar() {
     hideCellNote(true);
     const address = `${columnName(state.selected.c)}${state.selected.r + 1}`;
-    const cell = state.sheet?.[address];
+    const cell = cellByPosition(state.selected.r, state.selected.c);
     const bounds = selectionBounds();
     const first = `${columnName(bounds.firstCol)}${bounds.firstRow + 1}`;
     const last = `${columnName(bounds.lastCol)}${bounds.lastRow + 1}`;
@@ -2007,9 +2077,11 @@
 
   function updateLimitNotice() {
     const notice = $("limitNotice");
-    const truncated = state.actualRows > MAX_ROWS || state.actualCols > MAX_COLS;
+    const text = state.sheet?.["!text"];
+    const rowCap = text ? MAX_TEXT_ROWS : MAX_ROWS;
+    const truncated = state.actualRows > rowCap || state.actualCols > MAX_COLS || Boolean(text?.truncatedCols);
     notice.textContent = truncated
-      ? `This sheet continues past the view. Showing the first ${countLabel(MAX_ROWS, "row")} and ${countLabel(MAX_COLS, "column")}.`
+      ? `This sheet continues past the view. Showing the first ${countLabel(rowCap, "row")} and ${countLabel(MAX_COLS, "column")}.`
       : "";
     notice.classList.toggle("hidden", !truncated);
   }
@@ -2349,17 +2421,24 @@
     const sampleCell = elements.gridInner.querySelector(".grid-cell");
     context.font = sampleCell ? getComputedStyle(sampleCell).font : "13px sans-serif";
     let width = Math.max(MIN_COL_WIDTH, context.measureText(columnName(c)).width + 24 * state.zoom);
-    for (const address of state.cellKeys) {
-      const coordinate = XLSX.utils.decode_cell(address);
-      if (coordinate.c !== c || coordinate.r >= state.rowCount) continue;
-      const value = displayText(state.sheet[address]);
-      if (!value) continue;
-      for (const line of value.replace(/\t/g, " ").split(/\r\n|\r|\n/))
-        width = Math.max(
-          width,
-          context.measureText(line).width + (state.compactGrid ? 5 : 21) * state.zoom,
-        );
-      if (width >= MAX_COL_WIDTH) break;
+    const pad = (state.compactGrid ? 5 : 21) * state.zoom;
+    const measure = (value) => {
+      if (!value || width >= MAX_COL_WIDTH) return;
+      for (const line of value.replace(/\t/g, " ").split(/\r\n|\r|\n/)) {
+        width = Math.max(width, context.measureText(line).width + pad);
+        if (width >= MAX_COL_WIDTH) return;
+      }
+    };
+    const textRows = state.sheet["!text"]?.rows;
+    if (textRows) {
+      const limit = Math.min(textRows.length, state.rowCount);
+      for (let r = 0; r < limit; r++) measure(textRows[r]?.[c]);
+    } else {
+      for (const address of state.cellKeys) {
+        const coordinate = XLSX.utils.decode_cell(address);
+        if (coordinate.c !== c || coordinate.r >= state.rowCount) continue;
+        measure(displayText(state.sheet[address]));
+      }
     }
     applyColumnWidth(c, width);
   }
@@ -2407,7 +2486,7 @@
     document.body.append(probe);
     let height = state.rowHeight;
     for (let c = 0; c < state.colCount; c++) {
-      const value = displayText(state.sheet[`${columnName(c)}${r + 1}`]);
+      const value = displayText(cellByPosition(r, c));
       if (!value) continue;
       probe.style.width = `${state.baseColumnWidths[c] || state.columnWidths[c]}px`;
       probe.textContent = value;
@@ -2426,6 +2505,7 @@
   function sheetCsv() {
     const rowLimit = Math.min(state.rowCount, Math.max(state.actualRows, 1));
     const colLimit = Math.min(state.colCount, Math.max(state.actualCols, 1));
+    const textRows = state.sheet["!text"]?.rows;
     const lines = [];
     for (let r = 0; r < rowLimit; r++) {
       if (state.rowHeights[r] === 0) continue;
@@ -2433,7 +2513,9 @@
       let lastValue = -1;
       for (let c = 0; c < colLimit; c++) {
         if (state.columnWidths[c] === 0) continue;
-        const text = displayText(state.sheet[`${columnName(c)}${r + 1}`]);
+        const text = textRows
+          ? (textRows[r]?.[c] || "")
+          : displayText(state.sheet[`${columnName(c)}${r + 1}`]);
         values.push(csvField(text));
         if (text) lastValue = values.length;
       }
@@ -2495,7 +2577,7 @@
     for (let r = bounds.firstRow; r <= bounds.lastRow; r++) {
       const values = [];
       for (let c = bounds.firstCol; c <= bounds.lastCol; c++)
-        values.push(displayText(state.sheet[`${columnName(c)}${r + 1}`]));
+        values.push(displayText(cellByPosition(r, c)));
       rows.push(values);
     }
     event.clipboardData.setData("text/plain", rowsToTsv(rows));
@@ -2598,18 +2680,24 @@
       count.title = "";
       return;
     }
+    const listed = state.matches.length;
+    const truncated = state.searchTruncated;
     const entry = state.matches[state.matchIndex];
     if (!entry) {
-      count.textContent = countLabel(state.matches.length, "match", "matches");
-      count.title = "";
+      count.textContent = truncated
+        ? `${listed.toLocaleString("en-US")}+`
+        : countLabel(listed, "match", "matches");
+      count.title = truncated ? "More matches are not listed." : "";
       return;
     }
     const location = matchLocation(entry);
-    const position = `${state.matchIndex + 1}/${state.matches.length}`;
+    const position = truncated
+      ? `${(state.matchIndex + 1).toLocaleString("en-US")}/${listed.toLocaleString("en-US")}+`
+      : `${state.matchIndex + 1}/${listed}`;
     count.textContent = state.workbook.SheetNames.length > 1
       ? `${position} ${location}`
       : position;
-    count.title = location;
+    count.title = truncated ? "More matches are not listed." : location;
   }
 
   function indexedText(entry, sheetIndex) {
@@ -2622,12 +2710,34 @@
   function collectMatches(query) {
     const count = state.searchThisSheet ? 1 : state.workbook.SheetNames.length;
     const matches = [];
+    state.searchTruncated = false;
     for (let offset = 0; offset < count; offset++) {
       const sheetIndex = state.searchThisSheet
         ? state.activeIndex
         : (state.activeIndex + offset) % state.workbook.SheetNames.length;
+      const index = state.searchIndex[sheetIndex];
+      // A null entry is a text sheet too large to index. Scan its stored rows.
+      if (index == null) {
+        const rows = state.workbook.Sheets[state.workbook.SheetNames[sheetIndex]]?.["!text"]?.rows;
+        if (!rows) continue;
+        const found = window.CsvText.textMatches(rows, query, {
+          matchCase: state.searchMatchCase,
+          wholeCell: state.searchWholeCell,
+          limit: MAX_ROWS,
+        });
+        if (found.truncated) state.searchTruncated = true;
+        for (const hit of found.matches) {
+          matches.push({
+            sheet: sheetIndex,
+            address: `${columnName(hit.c)}${hit.r + 1}`,
+            r: hit.r,
+            c: hit.c,
+          });
+        }
+        continue;
+      }
       const found = [];
-      for (const entry of state.searchIndex[sheetIndex] || []) {
+      for (const entry of index) {
         const text = indexedText(entry, sheetIndex);
         if (!text) continue;
         if (state.searchWholeCell ? text !== query : !text.includes(query)) continue;
@@ -2654,7 +2764,11 @@
     const raw = elements.search.value.trim();
     state.query = state.searchMatchCase ? raw : raw.toLocaleLowerCase();
     state.matchIndex = -1;
-    state.matches = state.query ? collectMatches(state.query) : [];
+    if (state.query) state.matches = collectMatches(state.query);
+    else {
+      state.matches = [];
+      state.searchTruncated = false;
+    }
     updateSearchCount();
     // A partial query must not pull the view onto another sheet. Next, Enter,
     // and F3 open a match that is not on this sheet.
@@ -2807,7 +2921,7 @@
   elements.gridViewport.addEventListener("copy", copySelection);
   function cellFilled(r, c) {
     if (r < 0 || c < 0 || r >= state.rowCount || c >= state.colCount) return false;
-    return cellText(state.sheet[`${columnName(c)}${r + 1}`]) !== "";
+    return cellText(cellByPosition(r, c)) !== "";
   }
 
   function stepVisible(r, c, dr, dc) {

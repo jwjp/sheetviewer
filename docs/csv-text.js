@@ -181,5 +181,45 @@
     return { matches, truncated };
   }
 
-  return { openReader, parseDelimited, textMatches };
+  function decodeCsv(buffer) {
+    const bytes = new Uint8Array(buffer);
+    if (bytes[0] === 0xff && bytes[1] === 0xfe)
+      return new TextDecoder("utf-16le").decode(bytes);
+    if (bytes[0] === 0xfe && bytes[1] === 0xff)
+      return new TextDecoder("utf-16be").decode(bytes);
+    try {
+      return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    } catch {
+      return new TextDecoder("euc-kr").decode(bytes);
+    }
+  }
+
+  function detectDelimiter(text, ext) {
+    if (ext === "tsv") return "\t";
+    const sample = text.split(/\r?\n/).slice(0, 8).join("\n");
+    const candidates = [",", "\t", ";", "|"];
+    let best = ",",
+      bestCount = 0;
+    for (const delimiter of candidates) {
+      let count = 0,
+        quoted = false;
+      for (let i = 0; i < sample.length; i++) {
+        if (sample[i] === '"') {
+          if (quoted && sample[i + 1] === '"') i++;
+          else quoted = !quoted;
+        } else if (!quoted && sample[i] === delimiter) count++;
+      }
+      if (count > bestCount) {
+        best = delimiter;
+        bestCount = count;
+      }
+    }
+    return best;
+  }
+
+  function csvField(value) {
+    return /[",\r\n]/.test(value) ? `"${value.replaceAll('"', '""')}"` : value;
+  }
+
+  return { csvField, decodeCsv, detectDelimiter, openReader, parseDelimited, textMatches };
 });

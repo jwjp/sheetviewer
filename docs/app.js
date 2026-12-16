@@ -629,42 +629,6 @@
       : null;
   }
 
-  function decodeCsv(buffer) {
-    const bytes = new Uint8Array(buffer);
-    if (bytes[0] === 0xff && bytes[1] === 0xfe)
-      return new TextDecoder("utf-16le").decode(bytes);
-    if (bytes[0] === 0xfe && bytes[1] === 0xff)
-      return new TextDecoder("utf-16be").decode(bytes);
-    try {
-      return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-    } catch {
-      return new TextDecoder("euc-kr").decode(bytes);
-    }
-  }
-
-  function detectDelimiter(text, ext) {
-    if (ext === "tsv") return "\t";
-    const sample = text.split(/\r?\n/).slice(0, 8).join("\n");
-    const candidates = [",", "\t", ";", "|"];
-    let best = ",",
-      bestCount = 0;
-    for (const delimiter of candidates) {
-      let count = 0,
-        quoted = false;
-      for (let i = 0; i < sample.length; i++) {
-        if (sample[i] === '"') {
-          if (quoted && sample[i + 1] === '"') i++;
-          else quoted = !quoted;
-        } else if (!quoted && sample[i] === delimiter) count++;
-      }
-      if (count > bestCount) {
-        best = delimiter;
-        bestCount = count;
-      }
-    }
-    return best;
-  }
-
   function yieldToUi() {
     return new Promise((resolve) => setTimeout(resolve, 0));
   }
@@ -827,8 +791,8 @@
       await yieldToUi();
       let workbook;
       if (["csv", "tsv", "txt"].includes(ext)) {
-        const contents = decodeCsv(buffer).replace(/^\uFEFF/, "");
-        const delimiter = detectDelimiter(contents, ext);
+        const contents = window.CsvText.decodeCsv(buffer).replace(/^\uFEFF/, "");
+        const delimiter = window.CsvText.detectDelimiter(contents, ext);
         const reader = window.CsvText.openReader(contents, delimiter, {
           maxRows: MAX_TEXT_ROWS,
           maxCols: MAX_COLS,
@@ -2498,10 +2462,6 @@
     scheduleRender();
   }
 
-  function csvField(value) {
-    return /[",\r\n]/.test(value) ? `"${value.replaceAll('"', '""')}"` : value;
-  }
-
   function sheetCsv() {
     const rowLimit = Math.min(state.rowCount, Math.max(state.actualRows, 1));
     const colLimit = Math.min(state.colCount, Math.max(state.actualCols, 1));
@@ -2516,7 +2476,7 @@
         const text = textRows
           ? (textRows[r]?.[c] || "")
           : displayText(state.sheet[`${columnName(c)}${r + 1}`]);
-        values.push(csvField(text));
+        values.push(window.CsvText.csvField(text));
         if (text) lastValue = values.length;
       }
       lines.push(lastValue >= 0 ? values.slice(0, lastValue).join(",") : "");

@@ -163,3 +163,54 @@ pub fn run() {
         .run(tauri::generate_context!())
         .expect("failed to run Sheetview");
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn startup_files_are_limited_to_known_extensions() {
+        for name in ["a.csv", "표.CELL", "C:\\data\\book.v2.XlSx"] {
+            assert!(supported_file(Path::new(name)), "{name}");
+        }
+        for name in ["a.exe", "csv", "a.csv.lnk", "a.", ""] {
+            assert!(!supported_file(Path::new(name)), "{name}");
+        }
+    }
+
+    #[test]
+    fn only_web_and_email_links_reach_the_system_handler() {
+        for url in [
+            "https://example.com/a?b=1",
+            "http://example.com",
+            "mailto:a@example.com",
+        ] {
+            assert!(allowed_external_link(url), "{url}");
+        }
+        for url in [
+            "file:///C:/Windows/System32/calc.exe",
+            "C:\\Windows\\System32\\calc.exe",
+            "javascript:alert(1)",
+            "ms-settings:",
+            "\\\\server\\share",
+            "https://",
+            "https://example.com/\r\nnext",
+            "",
+        ] {
+            assert!(!allowed_external_link(url), "{url}");
+        }
+        assert!(!allowed_external_link(&format!(
+            "https://{}",
+            "a".repeat(2048)
+        )));
+    }
+
+    #[test]
+    fn export_names_cannot_leave_the_chosen_folder() {
+        assert_eq!(export_name("매출-Sheet1.csv"), "매출-Sheet1.csv");
+        assert_eq!(export_name("..\\..\\a/b:c.csv"), ".._.._a_b_c.csv");
+        assert_eq!(export_name("///"), "sheet.csv");
+        assert_eq!(export_name(""), "sheet.csv");
+        assert_eq!(export_name(&"가".repeat(500)).chars().count(), 120);
+    }
+}

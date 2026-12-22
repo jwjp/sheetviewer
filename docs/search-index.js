@@ -54,8 +54,8 @@
       }
       if (coordinate.r >= maxRows || coordinate.c >= maxCols) continue;
       const cell = sheet[address];
-      const value = cellText(cell);
-      const formula = formulaText(cell);
+      const value = cellText(cell, coordinate);
+      const formula = formulaText(cell, coordinate);
       if (!value && !formula) continue;
       entries.push({
         address,

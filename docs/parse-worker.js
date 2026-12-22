@@ -2,16 +2,40 @@
    when this worker cannot start or its result cannot be transferred. */
 "use strict";
 
-self.importScripts("./vendor/xlsx.full.min.js");
+self.importScripts("./vendor/xlsx.full.min.js", "./binary-sheet.js");
 
-self.onmessage = (event) => {
+function plainClone(value, seen = new WeakSet(), depth = 0) {
+  if (value == null || typeof value === "number" || typeof value === "string" || typeof value === "boolean") {
+    return value;
+  }
+  if (value instanceof Uint8Array) return value;
+  if (typeof value !== "object" || depth > 8) return undefined;
+  if (seen.has(value)) return undefined;
+  seen.add(value);
+  if (Array.isArray(value)) {
+    return value.map((item) => plainClone(item, seen, depth + 1));
+  }
+  const copy = {};
+  for (const key of Object.keys(value)) {
+    const next = plainClone(value[key], seen, depth + 1);
+    if (next !== undefined) copy[key] = next;
+  }
+  return copy;
+}
+
+self.onmessage = async (event) => {
   const data = event.data || {};
   try {
     const workbook = self.XLSX.read(data.input, data.options);
+    await self.BinarySheet.prepare(workbook, data.input, data.kind);
     try {
       self.postMessage({ workbook });
     } catch {
-      self.postMessage({ fallback: true });
+      try {
+        self.postMessage({ workbook: plainClone(workbook) });
+      } catch {
+        self.postMessage({ fallback: true });
+      }
     }
   } catch (error) {
     self.postMessage({

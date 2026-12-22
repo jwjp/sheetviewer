@@ -1,4 +1,5 @@
 use std::{
+    io::Write,
     path::{Path, PathBuf},
     sync::Mutex,
 };
@@ -7,12 +8,21 @@ use tauri::{ipc::Response, Manager, State};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
 const MAX_FILE_BYTES: u64 = 30 * 1024 * 1024;
+const MAX_EXPORT_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_RECENT: usize = 8;
 const SUPPORTED_EXTENSIONS: &[&str] = &[
     "csv", "tsv", "txt", "xlsx", "xls", "xlsm", "xlsb", "ods", "cell",
 ];
 
 struct StartupFile(Option<PathBuf>);
 struct ReadyUpdate(Mutex<Option<(Update, Vec<u8>)>>);
+struct PickedBytes(Mutex<Option<Vec<u8>>>);
+struct TextExport {
+    file: std::fs::File,
+    path: PathBuf,
+    bytes: u64,
+}
+struct ActiveExport(Mutex<Option<TextExport>>);
 
 fn supported_file(path: &Path) -> bool {
     path.extension()
@@ -134,6 +144,231 @@ fn save_text_file(default_name: String, contents: String) -> Result<bool, String
 }
 
 #[tauri::command]
+fn recent_store_path() -> Option<PathBuf> {
+    let base = std::env::var_os("APPDATA").map(PathBuf::from).or_else(|| {
+        std::env::var_os("HOME")
+            .map(|home| PathBuf::from(home).join("AppData").join("Roaming"))
+    });
+    base.map(|dir| dir.join("Sheetview").join("recent.json"))
+}
+
+fn load_recent(path: &Path) -> Vec<(String, String)> {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return Vec::new();
+    };
+    value
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    Some((
+                        item.get("path")?.as_str()?.to_string(),
+                        item.get("name")?.as_str()?.to_string(),
+                    ))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn same_recent_file(stored: &str, candidate: &Path) -> bool {
+    let Ok(stored_path) = std::fs::canonicalize(stored) else {
+        return false;
+    };
+    let Ok(candidate_path) = std::fs::canonicalize(candidate) else {
+        return false;
+    };
+    stored_path == candidate_path
+}
+
+fn remember_recent_at(store: &Path, file: &Path) -> Result<(), String> {
+    if !supported_file(file) {
+        return Err("Unsupported file".into());
+    }
+    let canonical = std::fs::canonicalize(file).map_err(|error| error.to_string())?;
+    let name = canonical
+        .file_name()
+        .map(|item| item.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "sheet".to_string());
+    let canonical_text = canonical.to_string_lossy().into_owned();
+    let mut entries = load_recent(store);
+    entries.retain(|(path, _)| path != &canonical_text && !same_recent_file(path, &canonical));
+    entries.insert(0, (canonical_text, name));
+    entries.truncate(MAX_RECENT);
+    if let Some(parent) = store.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    let json = serde_json::Value::Array(
+        entries
+            .into_iter()
+            .map(|(path, name)| serde_json::json!({ "path": path, "name": name }))
+            .collect(),
+    );
+    std::fs::write(store, serde_json::to_string_pretty(&json).unwrap_or_else(|_| "[]".into()))
+        .map_err(|error| error.to_string())
+}
+
+fn recent_file_bytes(store: &Path, requested: &Path) -> Result<Vec<u8>, String> {
+    if !supported_file(requested) {
+        return Err("Unsupported file".into());
+    }
+    let entries = load_recent(store);
+    if !entries
+        .iter()
+        .any(|(path, _)| same_recent_file(path, requested))
+    {
+        return Err("That file is not in the recent list".into());
+    }
+    let size = std::fs::metadata(requested)
+        .map_err(|error| error.to_string())?
+        .len();
+    if size > MAX_FILE_BYTES {
+        return Err("The file exceeds the 30 MB limit".into());
+    }
+    std::fs::read(requested).map_err(|error| error.to_string())
+}
+
+fn append_export(file: &mut std::fs::File, written: &mut u64, chunk: &str) -> Result<(), String> {
+    let next = written.saturating_add(chunk.len() as u64);
+    if next > MAX_EXPORT_BYTES {
+        return Err("The export is too large to save".into());
+    }
+    file.write_all(chunk.as_bytes())
+        .map_err(|error| error.to_string())?;
+    *written = next;
+    Ok(())
+}
+
+#[tauri::command]
+fn startup_file_path(state: State<'_, StartupFile>) -> Option<String> {
+    state.0.as_ref().map(|path| path.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+fn recent_files() -> Vec<serde_json::Value> {
+    let Some(store) = recent_store_path() else {
+        return Vec::new();
+    };
+    load_recent(&store)
+        .into_iter()
+        .map(|(path, name)| serde_json::json!({ "path": path, "name": name }))
+        .collect()
+}
+
+#[tauri::command(async)]
+fn read_recent_file(path: String) -> Result<Response, String> {
+    let store = recent_store_path().ok_or("Recent files are unavailable")?;
+    let bytes = recent_file_bytes(&store, Path::new(&path))?;
+    Ok(Response::new(bytes))
+}
+
+#[tauri::command]
+fn pick_spreadsheet(state: State<'_, PickedBytes>) -> Result<Option<serde_json::Value>, String> {
+    let Some(path) = rfd::FileDialog::new()
+        .set_title("Open spreadsheet")
+        .add_filter(
+            "Spreadsheets",
+            &["csv", "tsv", "txt", "xlsx", "xls", "xlsm", "xlsb", "ods", "cell"],
+        )
+        .pick_file()
+    else {
+        return Ok(None);
+    };
+    if !supported_file(&path) {
+        return Err(
+            "Supported files: CSV, TSV, TXT, XLSX, XLS, XLSM, XLSB, ODS, and CELL.".into(),
+        );
+    }
+    let size = std::fs::metadata(&path)
+        .map_err(|error| error.to_string())?
+        .len();
+    if size > MAX_FILE_BYTES {
+        return Err("The file exceeds the 30 MB limit".into());
+    }
+    let bytes = std::fs::read(&path).map_err(|error| error.to_string())?;
+    if let Some(store) = recent_store_path() {
+        let _ = remember_recent_at(&store, &path);
+    }
+    let name = path
+        .file_name()
+        .map(|item| item.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "sheet".to_string());
+    *state.0.lock().map_err(|error| error.to_string())? = Some(bytes);
+    Ok(Some(serde_json::json!({
+        "name": name,
+        "path": path.to_string_lossy(),
+    })))
+}
+
+#[tauri::command(async)]
+fn take_picked_file(state: State<'_, PickedBytes>) -> Result<Response, String> {
+    let bytes = state
+        .0
+        .lock()
+        .map_err(|error| error.to_string())?
+        .take()
+        .ok_or("No file has been chosen")?;
+    Ok(Response::new(bytes))
+}
+
+#[tauri::command]
+fn begin_text_export(
+    default_name: String,
+    state: State<'_, ActiveExport>,
+) -> Result<bool, String> {
+    let name = export_name(&default_name);
+    let Some(path) = rfd::FileDialog::new()
+        .set_title("Export displayed values")
+        .set_file_name(name)
+        .add_filter("CSV", &["csv"])
+        .save_file()
+    else {
+        return Ok(false);
+    };
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        }
+    }
+    let file = std::fs::File::create(&path).map_err(|error| error.to_string())?;
+    *state.0.lock().map_err(|error| error.to_string())? = Some(TextExport {
+        file,
+        path,
+        bytes: 0,
+    });
+    Ok(true)
+}
+
+#[tauri::command]
+fn write_text_export(chunk: String, state: State<'_, ActiveExport>) -> Result<(), String> {
+    let mut guard = state.0.lock().map_err(|error| error.to_string())?;
+    let export = guard.as_mut().ok_or("No export is open")?;
+    append_export(&mut export.file, &mut export.bytes, &chunk)
+}
+
+#[tauri::command]
+fn finish_text_export(state: State<'_, ActiveExport>) -> Result<(), String> {
+    let mut guard = state.0.lock().map_err(|error| error.to_string())?;
+    let export = guard.take().ok_or("No export is open")?;
+    export.file.sync_all().map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+fn cancel_text_export(state: State<'_, ActiveExport>) -> Result<(), String> {
+    let mut guard = state.0.lock().map_err(|error| error.to_string())?;
+    if let Some(export) = guard.take() {
+        drop(export.file);
+        let _ = std::fs::remove_file(export.path);
+    }
+    Ok(())
+}
+
+#[tauri::command]
 fn install_update(state: State<'_, ReadyUpdate>) -> Result<(), String> {
     let mut ready = state.0.lock().map_err(|error| error.to_string())?;
     let (update, bytes) = ready.as_ref().ok_or("No update has been downloaded")?;
@@ -148,17 +383,33 @@ pub fn run() {
         .skip(1)
         .map(PathBuf::from)
         .find(|path| supported_file(path));
+    if let Some(path) = startup_file.as_ref() {
+        if let Some(store) = recent_store_path() {
+            let _ = remember_recent_at(&store, path);
+        }
+    }
     tauri::Builder::default()
         .manage(StartupFile(startup_file))
         .manage(ReadyUpdate(Mutex::new(None)))
+        .manage(PickedBytes(Mutex::new(None)))
+        .manage(ActiveExport(Mutex::new(None)))
         .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             startup_file_name,
+            startup_file_path,
             read_startup_file,
             prepare_update,
             install_update,
             open_link,
-            save_text_file
+            save_text_file,
+            recent_files,
+            read_recent_file,
+            pick_spreadsheet,
+            take_picked_file,
+            begin_text_export,
+            write_text_export,
+            finish_text_export,
+            cancel_text_export
         ])
         .run(tauri::generate_context!())
         .expect("failed to run Sheetview");
@@ -212,5 +463,40 @@ mod tests {
         assert_eq!(export_name("///"), "sheet.csv");
         assert_eq!(export_name(""), "sheet.csv");
         assert_eq!(export_name(&"가".repeat(500)).chars().count(), 120);
+    }
+
+    #[test]
+    fn recent_files_can_be_read_only_after_the_app_records_them() {
+        let dir = std::env::temp_dir().join(format!(
+            "sheetview-recent-{}-{}",
+            std::process::id(),
+            "store"
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let kept = dir.join("kept.csv");
+        let other = dir.join("other.csv");
+        std::fs::write(&kept, "a,b\n").unwrap();
+        std::fs::write(&other, "c,d\n").unwrap();
+        let store = dir.join("recent.json");
+        remember_recent_at(&store, &kept).unwrap();
+        assert_eq!(recent_file_bytes(&store, &kept).unwrap(), b"a,b\n");
+        assert!(recent_file_bytes(&store, &other).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn export_chunks_stop_at_the_size_cap() {
+        let dir = std::env::temp_dir().join(format!("sheetview-export-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("out.csv");
+        let mut file = std::fs::File::create(&path).unwrap();
+        let mut written = 0;
+        append_export(&mut file, &mut written, "a,b\r\n").unwrap();
+        assert_eq!(written, 5);
+        written = MAX_EXPORT_BYTES;
+        assert!(append_export(&mut file, &mut written, "x").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

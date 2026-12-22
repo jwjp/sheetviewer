@@ -295,6 +295,25 @@
     return parts.join(", and ");
   }
 
+  function viewHiddenRows(rowCount, colCount, query, textAt) {
+    const needle = String(query ?? "").trim().toLocaleLowerCase();
+    if (!needle) return [];
+    const hidden = [];
+    for (let r = 0; r < rowCount; r += 1) {
+      let matched = false;
+      for (let c = 0; c < colCount; c += 1) {
+        const value = textAt(r, c);
+        if (!value) continue;
+        if (String(value).toLocaleLowerCase().includes(needle)) {
+          matched = true;
+          break;
+        }
+      }
+      hidden[r] = !matched;
+    }
+    return hidden;
+  }
+
   function pivotRange(ref) {
     if (!ref || typeof ref !== "string") return "";
     const text = ref.replace(/\$/g, "").trim();
@@ -315,6 +334,7 @@
     manualHiddenFlags,
     columnIsFiltering,
     describeFilter,
+    viewHiddenRows,
     pivotRange,
   };
 });

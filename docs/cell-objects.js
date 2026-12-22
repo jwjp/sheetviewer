@@ -24,17 +24,15 @@
   }
 
   function resolve(base, target) {
-    if (!target || /^[a-z]+:/i.test(target)) return null;
-    const parts = (target.startsWith("/")
-      ? target.slice(1)
-      : `${base.slice(0, base.lastIndexOf("/") + 1)}${target}`
-    ).split("/");
-    const clean = [];
-    for (const part of parts) {
-      if (part === "..") clean.pop();
-      else if (part && part !== ".") clean.push(part);
-    }
-    return clean.join("/");
+    return window.Ooxml.resolve(base, target);
+  }
+
+  function tags(parent, ns, name) {
+    if (!parent?.getElementsByTagNameNS) return [];
+    const found = Array.from(parent.getElementsByTagNameNS(ns, name));
+    if (found.length) return found;
+    if (!parent.getElementsByTagName) return [];
+    return Array.from(parent.getElementsByTagName("*")).filter((node) => node.localName === name);
   }
 
   function relations(files, source) {
@@ -51,13 +49,13 @@
   }
 
   function anchorNumber(node, name) {
-    const value = Number(node?.getElementsByTagNameNS(XDR, name)[0]?.textContent);
+    const value = Number(tags(node, XDR, name)[0]?.textContent);
     return Number.isFinite(value) ? value : 0;
   }
 
   function anchorPosition(anchor) {
-    const from = anchor.getElementsByTagNameNS(XDR, "from")[0];
-    const to = anchor.getElementsByTagNameNS(XDR, "to")[0];
+    const from = tags(anchor, XDR, "from")[0];
+    const to = tags(anchor, XDR, "to")[0];
     const position = {
       row: anchorNumber(from, "row"),
       col: anchorNumber(from, "col"),
@@ -71,7 +69,7 @@
       position.toColOff = anchorNumber(to, "colOff");
       return position;
     }
-    const extent = anchor.getElementsByTagNameNS(XDR, "ext")[0];
+    const extent = tags(anchor, XDR, "ext")[0];
     if (extent) {
       position.extCx = Number(extent.getAttribute("cx")) || 0;
       position.extCy = Number(extent.getAttribute("cy")) || 0;
@@ -320,8 +318,19 @@
     const axes = plots.filter((plot) => plot.kind !== "pie");
     if (!axes.length) return pieChartData(plots.find((plot) => plot.kind === "pie"), title);
     const chart = axisChartData(axes, title);
-    if (chart && plots.length !== axes.length) chart.truncated = true;
+    if (!chart) return null;
+    if (plots.length !== axes.length) chart.truncated = true;
+    chart.categoryTitle = axisLabel(plotArea, "catAx");
+    chart.valueTitle = axisLabel(plotArea, "valAx");
     return chart;
+  }
+
+  function axisLabel(plotArea, name) {
+    const title = child(descendant(plotArea, name), "title");
+    if (!title) return "";
+    const rich = tags(title, DRAWING, "t").map((node) => node.textContent || "").join("").trim();
+    if (rich) return rich;
+    return (descendant(title, "v")?.textContent || "").trim();
   }
 
   function formatTick(value, percent) {
@@ -336,16 +345,20 @@
   function chartFrame(model) {
     const title = clipText(model.title, 48);
     const note = model.truncated ? "Not every cached point is shown." : "";
+    const categoryTitle = clipText(model.categoryTitle || "", 24);
+    const valueTitle = clipText(model.valueTitle || "", 24);
     const width = 360;
     const height = 200;
     const top = 8 + (title ? 16 : 0);
-    const bottom = 28 + (note ? 14 : 0);
+    const bottom = 28 + (note ? 14 : 0) + (categoryTitle ? 16 : 0);
     return {
       width,
       height,
       title,
       note,
-      plotL: model.horizontal ? 78 : 42,
+      categoryTitle,
+      valueTitle,
+      plotL: (model.horizontal ? 78 : 42) + (!model.horizontal && valueTitle ? 14 : 0),
       plotR: width - 12,
       plotT: top,
       plotB: height - bottom,
@@ -360,7 +373,7 @@
   function legendMarkup(items, box) {
     const shown = items.slice(0, 4);
     let cursor = box.plotL;
-    const y = box.height - (box.note ? 22 : 10);
+    const y = box.categoryTitle ? box.plotB + 24 : box.height - (box.note ? 22 : 10);
     const marks = shown.map((item) => {
       const text = clipText(item.text, 14);
       const mark = `<rect x="${round1(cursor)}" y="${y - 7}" width="8" height="8" fill="${item.color}"/><text x="${round1(cursor + 11)}" y="${y}" fill="#34505c" font-size="9" font-family="Segoe UI, sans-serif">${escapeXml(text)}</text>`;
@@ -569,6 +582,13 @@
       }
       flush();
     });
+    if (box.valueTitle && !model.horizontal) {
+      const y = (box.plotT + box.plotB) / 2;
+      parts.push(`<text data-axis="value" transform="rotate(-90 12 ${round1(y)})" x="12" y="${round1(y)}" fill="#34505c" font-size="9" text-anchor="middle" font-family="Segoe UI, sans-serif">${escapeXml(box.valueTitle)}</text>`);
+    }
+    if (box.categoryTitle) {
+      parts.push(`<text data-axis="category" x="${round1((box.plotL + box.plotR) / 2)}" y="${box.height - 6}" fill="#34505c" font-size="9" text-anchor="middle" font-family="Segoe UI, sans-serif">${escapeXml(box.categoryTitle)}</text>`);
+    }
     parts.push(legendMarkup(model.series.map((item, index) => ({
       color: COLORS[index % COLORS.length],
       text: item.name,
@@ -631,6 +651,35 @@
     return { preview, chartData: preview ? null : chartFromXml(chartXml) };
   }
 
+  function shapeRuns(shape) {
+    const paragraphs = tags(shape, DRAWING, "p");
+    const blocks = paragraphs.length ? paragraphs : [shape];
+    const runs = [];
+    for (const paragraph of blocks) {
+      const pieces = tags(paragraph, DRAWING, "r");
+      const add = (text, props) => {
+        if (!text) return;
+        const size = Number(props?.getAttribute?.("sz"));
+        const color = props ? (tags(props, DRAWING, "srgbClr")[0]?.getAttribute("val") || "") : "";
+        runs.push({
+          text,
+          size: Number.isFinite(size) && size > 0 ? size / 100 : 0,
+          bold: props?.getAttribute?.("b") === "1",
+          color: /^[0-9a-f]{6}$/i.test(color) ? `#${color}` : "",
+        });
+      };
+      if (pieces.length) {
+        for (const piece of pieces) {
+          add(tags(piece, DRAWING, "t").map((node) => node.textContent || "").join(""), tags(piece, DRAWING, "rPr")[0]);
+        }
+      } else {
+        add(tags(paragraph, DRAWING, "t").map((node) => node.textContent || "").join(""), null);
+      }
+    }
+    const text = runs.map((run) => run.text).join("").trim();
+    return text ? { text, runs } : { text: "", runs: [] };
+  }
+
   function extract(workbook) {
     const files = workbook.files || {};
     const urls = [];
@@ -661,22 +710,19 @@
           const position = anchorPosition(anchor);
           sheets[index].maxRow = Math.max(sheets[index].maxRow, position.row, position.toRow ?? -1);
           sheets[index].maxCol = Math.max(sheets[index].maxCol, position.col, position.toCol ?? -1);
-          for (const picture of Array.from(anchor.getElementsByTagNameNS(XDR, "pic"))) {
+          for (const picture of tags(anchor, XDR, "pic")) {
             const embed = picture.getElementsByTagNameNS(DRAWING, "blip")[0]?.getAttributeNS(REL, "embed");
             const url = imageUrl(files, drawingRels.get(embed)?.path, urls, imageUrls);
             if (!url) continue;
             const name = picture.getElementsByTagNameNS(XDR, "cNvPr")[0]?.getAttribute("name") || "Image";
             sheets[index].items.push({ type: "image", url, name, ...position });
           }
-          for (const shape of Array.from(anchor.getElementsByTagNameNS(XDR, "sp"))) {
-            const text = Array.from(shape.getElementsByTagNameNS(DRAWING, "t"))
-              .map((node) => node.textContent || "")
-              .join(" ")
-              .trim();
-            if (text) sheets[index].items.push({ type: "text", text, ...position });
+          for (const shape of tags(anchor, XDR, "sp")) {
+            const shaped = shapeRuns(shape);
+            if (shaped.text) sheets[index].items.push({ type: "text", ...shaped, ...position });
             else sheets[index].plainShapes++;
           }
-          for (const frame of Array.from(anchor.getElementsByTagNameNS(XDR, "graphicFrame"))) {
+          for (const frame of tags(anchor, XDR, "graphicFrame")) {
             const chartId = frame.getElementsByTagNameNS(CHART, "chart")[0]?.getAttributeNS(REL, "id");
             const name = frame.getElementsByTagNameNS(XDR, "cNvPr")[0]?.getAttribute("name") || "Chart";
             const view = chartView(files, drawingRels.get(chartId)?.path, urls, imageUrls);

@@ -35,16 +35,7 @@
   }
 
   function resolve(base, target) {
-    if (!target || /^[a-z]+:/i.test(target)) return null;
-    const parts = (target.startsWith("/")
-      ? target.slice(1)
-      : `${base.slice(0, base.lastIndexOf("/") + 1)}${target}`).split("/");
-    const clean = [];
-    for (const part of parts) {
-      if (part === "..") clean.pop();
-      else if (part && part !== ".") clean.push(part);
-    }
-    return clean.join("/");
+    return window.Ooxml.resolve(base, target);
   }
 
   function themeColors(files) {
@@ -947,8 +938,9 @@
   function freezePanes(workbook) {
     try {
       const files = workbook?.files || {};
+      const storedPane = (index) => workbook.Sheets?.[workbook.SheetNames?.[index]]?.["!pane"] || null;
       const book = parse(files, "xl/workbook.xml");
-      if (!book) return [];
+      if (!book) return (workbook.SheetNames || []).map((_, index) => storedPane(index));
       const rels = parse(files, "xl/_rels/workbook.xml.rels");
       const paths = new Map();
       for (const relation of rels?.getElementsByTagNameNS(PKG_REL, "Relationship") || []) {
@@ -968,7 +960,7 @@
           pane = candidate;
           if (view.getAttribute("tabSelected") === "1") break;
         }
-        if (!pane) return null;
+        if (!pane) return storedPane(index);
         const mode = pane.getAttribute("state");
         if (mode !== "frozen" && mode !== "frozenSplit") return null;
         const cols = Math.max(0, Math.round(Number(pane.getAttribute("xSplit")) || 0));

@@ -16,8 +16,14 @@
     />
     <link rel="stylesheet" href="./style.css" />
     <script defer src="./vendor/xlsx.full.min.js"></script>
+    <script defer src="./ooxml.js"></script>
     <script defer src="./sheet-logic.js"></script>
     <script defer src="./csv-text.js"></script>
+    <script defer src="./binary-sheet.js"></script>
+    <script defer src="./search-index.js"></script>
+    <script defer src="./grid-metrics.js"></script>
+    <script defer src="./print-pages.js"></script>
+    <script defer src="./session-store.js"></script>
     <script defer src="./cell-objects.js"></script>
     <script defer src="./cell-styles.js"></script>
     <script defer src="./app.js"></script>
@@ -117,6 +123,10 @@
                 Explore cell values, fills, embedded images, and drawing text in
                 HanCell files. Formatting and placement are simplified.
               </p>
+              <div class="recent-files hidden" id="recentFiles">
+                <h2>Recent files</h2>
+                <div id="recentList"></div>
+              </div>
             </div>
             <div
               class="drop-card"
@@ -237,6 +247,15 @@
             >
               Freeze
             </button>
+            <input
+              id="viewFilter"
+              class="view-filter"
+              type="search"
+              autocomplete="off"
+              placeholder="Filter rows"
+              aria-label="Filter rows in this view"
+              title="Hide rows that do not contain this text. The file is not changed."
+            />
             <button
               class="button button-quiet formula-button"
               id="formulaButton"

@@ -1,0 +1,268 @@
+// Hidden rows and frozen panes that SheetJS does not copy onto the sheet.
+// XLS comes from BIFF ROW, PANE, and WINDOW2 records. ODS comes from the package XML.
+// Loaded as a classic script in the browser and as CommonJS from node:test.
+(function (root, factory) {
+  const api = factory();
+  if (typeof module === "object" && module.exports) module.exports = api;
+  else root.BinarySheet = api;
+})(typeof globalThis !== "undefined" ? globalThis : this, function () {
+  "use strict";
+
+  const MAX_REPEAT = 100000;
+
+  function bytesOf(value) {
+    if (!value) return new Uint8Array();
+    if (value instanceof Uint8Array && value.byteOffset === 0 && value.byteLength === value.buffer.byteLength) {
+      return value;
+    }
+    return new Uint8Array(value);
+  }
+
+  function record(view, offset) {
+    if (offset + 4 > view.byteLength) return null;
+    const op = view.getUint16(offset, true);
+    const len = view.getUint16(offset + 2, true);
+    if (offset + 4 + len > view.byteLength) return null;
+    return { op, len, offset };
+  }
+
+  function biffHints(input) {
+    const data = bytesOf(input);
+    const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+    const sheets = [];
+    let current = null;
+    const finish = (sheet) => {
+      if (!sheet?.frozen || !sheet.paneRecord) return;
+      if (!sheet.paneRecord.rows && !sheet.paneRecord.cols) return;
+      sheet.pane = sheet.paneRecord;
+    };
+    for (let offset = 0; offset + 4 <= data.length;) {
+      const entry = record(view, offset);
+      if (!entry || (entry.op === 0 && entry.len === 0)) break;
+      if (entry.op === 0x0809 && entry.len >= 4) {
+        finish(current);
+        const kind = view.getUint16(offset + 6, true);
+        current = kind === 0x0010
+          ? { hiddenRows: [], pane: null, paneRecord: null, frozen: false }
+          : null;
+        if (current) sheets.push(current);
+      } else if (current && entry.op === 0x0208 && entry.len >= 14) {
+        const row = view.getUint16(offset + 4, true);
+        const flags = view.getUint16(offset + 16, true);
+        if (flags & 0x20) current.hiddenRows.push(row);
+      } else if (current && entry.op === 0x0041 && entry.len >= 8) {
+        current.paneRecord = {
+          cols: view.getUint16(offset + 4, true),
+          rows: view.getUint16(offset + 6, true),
+          topRow: view.getUint16(offset + 8, true),
+          topCol: view.getUint16(offset + 10, true),
+        };
+      } else if (current && entry.op === 0x023E && entry.len >= 2) {
+        current.frozen = Boolean(view.getUint16(offset + 4, true) & 0x0008);
+      }
+      offset += 4 + entry.len;
+    }
+    finish(current);
+    return sheets.map((sheet) => ({ hiddenRows: sheet.hiddenRows, pane: sheet.pane }));
+  }
+
+  function applyHints(workbook, hints) {
+    const names = workbook?.SheetNames || [];
+    hints.forEach((hint, index) => {
+      const sheet = workbook?.Sheets?.[names[index]];
+      if (!sheet || !hint) return;
+      if (hint.hiddenRows?.length) {
+        const rows = sheet["!rows"] ? sheet["!rows"].slice() : [];
+        for (const row of hint.hiddenRows) {
+          if (row >= MAX_REPEAT) continue;
+          rows[row] = { ...(rows[row] || {}), hidden: true };
+        }
+        sheet["!rows"] = rows;
+      }
+      if (hint.pane) sheet["!pane"] = hint.pane;
+    });
+  }
+
+  function applyBiff(workbook) {
+    const paths = workbook?.cfb?.FullPaths || [];
+    const index = paths.findIndex((path) => /(^|\/)Workbook$/i.test(path));
+    const content = workbook?.cfb?.FileIndex?.[index]?.content;
+    if (!content) return;
+    applyHints(workbook, biffHints(content));
+  }
+
+  function attr(node, name) {
+    if (!node?.getAttribute) return "";
+    return node.getAttribute(name) || node.getAttribute(`table:${name}`) || "";
+  }
+
+  function repeated(node, countName) {
+    const value = Number(attr(node, countName) || node.getAttribute(`table:${countName}`) || 1);
+    if (!Number.isFinite(value) || value < 1) return 1;
+    return Math.min(MAX_REPEAT, Math.floor(value));
+  }
+
+  function collapsed(node) {
+    return attr(node, "visibility") === "collapse";
+  }
+
+  function walk(node, rowName, groupNames, into) {
+    for (const child of Array.from(node?.children || [])) {
+      if (child.localName === rowName) {
+        const hide = collapsed(child);
+        const count = repeated(child, rowName === "table-row" ? "number-rows-repeated" : "number-columns-repeated");
+        for (let index = 0; index < count; index += 1) into.push(hide);
+      } else if (groupNames.includes(child.localName)) {
+        walk(child, rowName, groupNames, into);
+      }
+    }
+  }
+
+  function configValue(entry, name) {
+    const item = Array.from(entry?.children || []).find((node) => node.localName === "config-item" && (
+      node.getAttribute("config:name") === name || node.getAttribute("name") === name
+    ));
+    return item?.textContent?.trim() || "";
+  }
+
+  function odsSheetHints(contentXml, settingsXml) {
+    const parser = typeof DOMParser === "undefined" ? null : new DOMParser();
+    if (!parser || !contentXml) return [];
+    const content = parser.parseFromString(contentXml, "application/xml");
+    if (content.getElementsByTagName("parsererror").length) return [];
+    const tables = Array.from(content.getElementsByTagName("*")).filter((node) => node.localName === "table");
+    const hints = tables.map((table) => {
+      const hiddenRows = [];
+      const rowFlags = [];
+      walk(table, "table-row", ["table-row-group", "table-header-rows"], rowFlags);
+      rowFlags.forEach((hidden, index) => {
+        if (hidden) hiddenRows.push(index);
+      });
+      const colFlags = [];
+      walk(table, "table-column", ["table-column-group", "table-header-columns"], colFlags);
+      const hiddenCols = [];
+      colFlags.forEach((hidden, index) => {
+        if (hidden) hiddenCols.push(index);
+      });
+      return { hiddenRows, hiddenCols, pane: null };
+    });
+    if (!settingsXml) return hints;
+    const settings = parser.parseFromString(settingsXml, "application/xml");
+    if (settings.getElementsByTagName("parsererror").length) return hints;
+    const views = Array.from(settings.getElementsByTagName("*")).filter((node) => {
+      if (node.localName !== "config-item-map-entry") return false;
+      return configValue(node, "HorizontalSplitMode") || configValue(node, "VerticalSplitMode");
+    });
+    const tableNames = tables.map((table) => table.getAttribute("table:name") || table.getAttribute("name") || "");
+    views.forEach((view, index) => {
+      const name = view.getAttribute("config:name") || view.getAttribute("name") || "";
+      const named = name ? tableNames.indexOf(name) : -1;
+      const hint = hints[named >= 0 ? named : index];
+      if (!hint) return;
+      // A horizontal split line freezes rows. A vertical split line freezes columns.
+      const rows = configValue(view, "HorizontalSplitMode") === "2"
+        ? Number(configValue(view, "HorizontalSplitPosition"))
+        : 0;
+      const cols = configValue(view, "VerticalSplitMode") === "2"
+        ? Number(configValue(view, "VerticalSplitPosition"))
+        : 0;
+      if ((rows > 0 || cols > 0) && Number.isFinite(rows) && Number.isFinite(cols)) {
+        hint.pane = {
+          rows: Math.max(0, rows),
+          cols: Math.max(0, cols),
+          topRow: Math.max(0, rows),
+          topCol: Math.max(0, cols),
+        };
+      }
+    });
+    return hints;
+  }
+
+  function applyOdsHints(workbook, hints) {
+    const names = workbook?.SheetNames || [];
+    hints.forEach((hint, index) => {
+      const sheet = workbook?.Sheets?.[names[index]];
+      if (!sheet || !hint) return;
+      if (hint.hiddenCols?.length) {
+        const cols = sheet["!cols"] ? sheet["!cols"].slice() : [];
+        for (const col of hint.hiddenCols) {
+          cols[col] = { ...(cols[col] || {}), hidden: true };
+        }
+        sheet["!cols"] = cols;
+      }
+    });
+    applyHints(workbook, hints);
+  }
+
+  async function inflateRaw(input) {
+    if (typeof DecompressionStream !== "function") return null;
+    const stream = new Blob([bytesOf(input)]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+    return new Uint8Array(await new Response(stream).arrayBuffer());
+  }
+
+  async function zipText(input, names) {
+    const data = bytesOf(input);
+    const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+    let end = -1;
+    const min = Math.max(0, data.length - 22 - 65535);
+    for (let offset = data.length - 22; offset >= min; offset -= 1) {
+      if (view.getUint32(offset, true) === 0x06054b50) {
+        end = offset;
+        break;
+      }
+    }
+    const found = new Map();
+    if (end < 0) return found;
+    const count = view.getUint16(end + 10, true);
+    let cursor = view.getUint32(end + 16, true);
+    const wanted = new Set(names);
+    for (let index = 0; index < count && cursor + 46 <= data.length; index += 1) {
+      if (view.getUint32(cursor, true) !== 0x02014b50) break;
+      const method = view.getUint16(cursor + 10, true);
+      const size = view.getUint32(cursor + 20, true);
+      const nameLen = view.getUint16(cursor + 28, true);
+      const extraLen = view.getUint16(cursor + 30, true);
+      const commentLen = view.getUint16(cursor + 32, true);
+      const local = view.getUint32(cursor + 42, true);
+      const name = new TextDecoder().decode(data.subarray(cursor + 46, cursor + 46 + nameLen));
+      cursor += 46 + nameLen + extraLen + commentLen;
+      if (!wanted.has(name) || local + 30 > data.length) continue;
+      const localName = view.getUint16(local + 26, true);
+      const localExtra = view.getUint16(local + 28, true);
+      const start = local + 30 + localName + localExtra;
+      const compressed = data.subarray(start, start + size);
+      let raw = compressed;
+      if (method === 8) {
+        raw = await inflateRaw(compressed);
+        if (!raw) continue;
+      } else if (method !== 0) continue;
+      found.set(name, new TextDecoder().decode(raw));
+    }
+    return found;
+  }
+
+  async function applyOds(workbook, input) {
+    const files = await zipText(input, ["content.xml", "settings.xml"]);
+    applyOdsHints(workbook, odsSheetHints(files.get("content.xml") || "", files.get("settings.xml") || ""));
+  }
+
+  async function prepare(workbook, input, kind) {
+    try {
+      if (kind === "xls") applyBiff(workbook);
+      if (kind === "ods" && input) await applyOds(workbook, input);
+    } catch (error) {
+      console.warn("Failed to read hidden rows or frozen panes:", error);
+    }
+    if (workbook) delete workbook.cfb;
+    return workbook;
+  }
+
+  return {
+    biffHints,
+    applyBiff,
+    odsSheetHints,
+    applyOdsHints,
+    prepare,
+    zipText,
+  };
+});

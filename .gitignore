@@ -3,6 +3,8 @@
 .DS_Store
 Thumbs.db
 node_modules/
+test-results/
+playwright-report/
 src-tauri/target/
 src-tauri/tauri.signing.conf.json
 src-tauri/gen/

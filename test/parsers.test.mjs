@@ -202,7 +202,7 @@ test("drawings place images and chart previews from xlsx packages", () => {
         <xdr:oneCellAnchor>
           <xdr:from><xdr:col>0</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>0</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from>
           <xdr:ext cx="1828800" cy="914400"/>
-          <xdr:sp><xdr:txBody><a:p><a:r><a:t>Hello drawing</a:t></a:r></a:p></xdr:txBody></xdr:sp>
+          <xdr:sp><xdr:txBody><a:p><a:r><a:rPr sz="1800" b="1"><a:solidFill><a:srgbClr val="C0392B"/></a:solidFill></a:rPr><a:t>Hello drawing</a:t></a:r></a:p></xdr:txBody></xdr:sp>
         </xdr:oneCellAnchor>
         <xdr:twoCellAnchor>
           <xdr:from><xdr:col>4</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>1</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from>
@@ -242,6 +242,9 @@ test("drawings place images and chart previews from xlsx packages", () => {
   assert.equal(image.toCol, 3);
   assert.equal(image.colOff, 9525);
   assert.equal(text.text, "Hello drawing");
+  assert.equal(text.runs[0].size, 18);
+  assert.equal(text.runs[0].bold, true);
+  assert.equal(text.runs[0].color, "#C0392B");
   assert.equal(text.extCx, 1828800);
   assert.equal(chart.type, "image");
   assert.equal(chart.chart, true);
@@ -352,7 +355,9 @@ test("cached chart series draw bar, line, and pie charts", () => {
       xml: chartSpace(`<c:barChart><c:barDir val="col"/><c:grouping val="clustered"/>
         ${chartSeries({ name: "East", cats: ["Jan", "Feb"], values: [10, 30], order: 0 })}
         ${chartSeries({ name: "West", cats: ["Jan", "Feb"], values: [5, 15], order: 1 })}
-        </c:barChart>`, "Sales"),
+        </c:barChart>
+        <c:catAx><c:title><c:tx><c:v>Month</c:v></c:tx></c:title></c:catAx>
+        <c:valAx><c:title><c:tx><c:v>Amount</c:v></c:tx></c:title></c:valAx>`, "Sales"),
     },
     {
       name: "Gap",
@@ -474,6 +479,10 @@ test("cached chart series draw bar, line, and pie charts", () => {
 
   assert.equal(items.Columns.chartData.kind, "bar");
   assert.equal(items.Columns.chartData.title, "Sales");
+  assert.equal(items.Columns.chartData.categoryTitle, "Month");
+  assert.equal(items.Columns.chartData.valueTitle, "Amount");
+  assert.match(CellObjects.chartSvg(items.Columns.chartData), /data-axis="value"/);
+  assert.match(CellObjects.chartSvg(items.Columns.chartData), />Month</);
   assert.deepEqual(data(items.Columns.chartData.categories), ["Jan", "Feb"]);
   assert.deepEqual(data(items.Columns.chartData.series.map((series) => series.name)), ["East", "West"]);
   assert.deepEqual(data(items.Columns.chartData.series[0].values), [10, 30]);

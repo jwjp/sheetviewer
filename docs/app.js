@@ -11,6 +11,7 @@
     groupStartsCollapsed,
     coveredByCollapsed,
     manualHiddenFlags,
+    viewHiddenRows,
   } = window.SheetLogic;
 
   const ROW_HEIGHT = 34;
@@ -126,6 +127,8 @@
     showFormulasBySheet: [],
     zoom: 1,
     searchIndex: [],
+    viewQuery: "",
+    viewHiddenRows: [],
     searchTruncated: false,
     searchMatchCase: false,
     searchWholeCell: false,
@@ -133,6 +136,7 @@
     sheetVisibility: [],
     validationsBySheet: [],
     measureToken: 0,
+    openToken: 0,
     rowRenderKey: 0,
   };
   let toastTimer = 0;
@@ -206,39 +210,25 @@
   }
 
   function rowAtOffset(y) {
-    let low = 0;
-    let high = state.rowCount;
-    while (low < high) {
-      const middle = Math.floor((low + high) / 2);
-      if (state.rowOffsets[middle + 1] <= y) low = middle + 1;
-      else high = middle;
-    }
-    return low;
+    return window.GridMetrics.indexAtOffset(state.rowOffsets, state.rowCount, y);
   }
 
   function columnAtContentX(x) {
-    let low = 0;
-    let high = state.colCount;
-    while (low < high) {
-      const middle = Math.floor((low + high) / 2);
-      if (state.columnOffsets[middle + 1] <= x) low = middle + 1;
-      else high = middle;
-    }
-    return low;
+    return window.GridMetrics.indexAtOffset(state.columnOffsets, state.colCount, x);
   }
 
   // Frozen columns stay mounted. The other columns are only mounted near the viewport.
   function columnWindow() {
     const viewport = elements.gridViewport;
-    const frozenEnd = state.freeze.colStart + state.freeze.cols;
-    const viewWidth = viewport.clientWidth || 1200;
-    const firstHit = columnAtContentX(viewport.scrollLeft);
-    const lastHit = columnAtContentX(viewport.scrollLeft + viewWidth) + 1;
-    return {
-      frozenEnd,
-      first: Math.max(frozenEnd, firstHit - COL_OVERSCAN),
-      last: Math.min(state.colCount, Math.max(frozenEnd, lastHit + COL_OVERSCAN)),
-    };
+    return window.GridMetrics.columnWindow({
+      scrollLeft: viewport.scrollLeft,
+      viewWidth: viewport.clientWidth || 1200,
+      count: state.colCount,
+      freezeStart: state.freeze.colStart,
+      freezeCount: state.freeze.cols,
+      overscan: COL_OVERSCAN,
+      offsets: state.columnOffsets,
+    });
   }
 
   function appendVisibleColumns(parent, build) {
@@ -426,8 +416,10 @@
 
   function applyHiddenBases() {
     const show = revealHidden();
-    state.baseRowHeights = state.naturalRowHeights.map((height, r) =>
-      !show && state.rowConcealed[r] ? 0 : height);
+    state.baseRowHeights = state.naturalRowHeights.map((height, r) => {
+      if (state.viewHiddenRows[r]) return 0;
+      return !show && state.rowConcealed[r] ? 0 : height;
+    });
     state.baseColumnWidths = state.naturalColumnWidths.map((width, c) =>
       !show && state.colConcealed[c] ? 0 : width);
   }
@@ -447,6 +439,8 @@
 
   function concealmentMessage(r, c) {
     if (state.rowHeights[r] !== 0 && state.columnWidths[c] !== 0) return "";
+    if (state.viewHiddenRows[r])
+      return "That cell is hidden by the view filter. Clear the filter to see it.";
     if (!revealHidden() && state.rowHidden[r] && rowInActiveFilter(r))
       return "That cell is hidden by a filter. Use Show hidden to see it.";
     if (!revealHidden() && (state.rowManualHidden[r] || state.colManualHidden[c]))
@@ -633,7 +627,7 @@
     return new Promise((resolve) => setTimeout(resolve, 0));
   }
 
-  function parseInWorker(input, options) {
+  function parseInWorker(input, options, kind) {
     return new Promise((resolve, reject) => {
       let worker;
       let settled = false;
@@ -650,11 +644,15 @@
         callback(value);
       };
       const parseHere = () => {
-        try {
-          finish(resolve, XLSX.read(input, options));
-        } catch (error) {
-          finish(reject, error);
-        }
+        void (async () => {
+          try {
+            const workbook = XLSX.read(input, options);
+            await window.BinarySheet.prepare(workbook, input, kind);
+            finish(resolve, workbook);
+          } catch (error) {
+            finish(reject, error);
+          }
+        })();
       };
       try {
         worker = new Worker("./parse-worker.js");
@@ -674,7 +672,7 @@
         parseHere();
       };
       try {
-        worker.postMessage({ input, options });
+        worker.postMessage({ input, options, kind });
       } catch {
         parseHere();
       }
@@ -704,65 +702,19 @@
     return result;
   }
 
-  async function buildSearchIndex(workbook) {
-    const sheets = [];
-    for (const name of workbook.SheetNames) {
-      const sheet = workbook.Sheets[name];
-      const text = sheet["!text"];
-      if (text) {
-        if (text.storedValues > MAX_ROWS) {
-          sheets.push(null);
-          continue;
-        }
-        const entries = [];
-        for (let r = 0; r < text.rows.length; r += 1) {
-          const row = text.rows[r];
-          if (!row) continue;
-          for (let c = 0; c < row.length; c += 1) {
-            const value = row[c];
-            if (!value) continue;
-            entries.push({
-              address: `${columnName(c)}${r + 1}`,
-              r,
-              c,
-              value,
-              valueFold: value.toLocaleLowerCase(),
-              formula: "",
-              formulaFold: "",
-            });
-          }
-          if (r % 5000 === 4999) await yieldToUi();
-        }
-        sheets.push(entries);
-        continue;
-      }
-      const entries = [];
-      for (const address of Object.keys(sheet)) {
-        if (address[0] === "!") continue;
-        let coordinate;
-        try {
-          coordinate = XLSX.utils.decode_cell(address);
-        } catch {
-          continue;
-        }
-        if (coordinate.r >= MAX_ROWS || coordinate.c >= MAX_COLS) continue;
-        const value = cellText(sheet[address]);
-        const formula = formulaText(sheet[address]);
-        if (!value && !formula) continue;
-        entries.push({
-          address,
-          r: coordinate.r,
-          c: coordinate.c,
-          value,
-          valueFold: value.toLocaleLowerCase(),
-          formula,
-          formulaFold: formula.toLocaleLowerCase(),
-        });
-      }
-      sheets.push(entries);
-      await yieldToUi();
-    }
-    return sheets;
+  async function ensureSearchIndex(sheetIndex) {
+    if (!state.workbook || state.searchIndex[sheetIndex] !== undefined) return;
+    const sheet = state.workbook.Sheets[state.workbook.SheetNames[sheetIndex]];
+    state.searchIndex[sheetIndex] = await window.SearchIndex.build(sheet, {
+      maxRows: MAX_ROWS,
+      maxCols: MAX_COLS,
+      columnName,
+      cellText,
+      formulaText,
+      decodeCell: (address) => XLSX.utils.decode_cell(address),
+      yieldEvery: 4000,
+      yield: yieldToUi,
+    });
   }
 
   async function openFile(file) {
@@ -819,57 +771,48 @@
           type: "array",
           cellFormula: true,
           cellText: true,
+          cellComments: true,
           // HanCell rich text can include hs:size, which SheetJS cannot render as HTML.
           cellHTML: false,
           cellStyles: true,
-          bookFiles: ["xlsx", "xlsm", "cell"].includes(ext),
-        });
+          bookFiles: ["xlsx", "xlsm", "cell", "xls"].includes(ext),
+        }, ext);
       }
       if (!workbook.SheetNames || workbook.SheetNames.length === 0)
         throw new Error("no sheets");
       await yieldToUi();
-      let objects = { sheets: [], urls: [] };
-      if (["xlsx", "xlsm", "cell"].includes(ext)) {
-        try {
-          objects = window.CellObjects.extract(workbook);
-        } catch (error) {
-          console.warn("Failed to read embedded objects:", error);
-        }
-      }
-      let cellStyles = null;
-      if (["xlsx", "xlsm", "cell"].includes(ext)) {
-        try {
-          cellStyles = await readFormatting(workbook);
-        } catch (error) {
-          console.warn("Failed to read workbook formatting:", error);
-        }
-      }
-      const searchIndex = await buildSearchIndex(workbook);
       state.objectUrls.forEach((url) => URL.revokeObjectURL(url));
-      state.objectsBySheet = objects.sheets;
-      state.objectUrls = objects.urls;
-      state.stylesBySheet = cellStyles?.sheets || [];
-      state.rowStylesBySheet = cellStyles?.rowStyles || [];
-      state.columnStylesBySheet = cellStyles?.columnStyles || [];
-      state.richTextBySheet = cellStyles?.richText || [];
-      state.conditionalRulesBySheet = cellStyles?.conditionalRules || [];
-      state.defaultCellStyle = cellStyles?.defaultStyle || {};
-      state.freezeBySheet = window.CellStyles.freezePanes(workbook);
-      state.outlineInfo = window.CellStyles.outlines?.(workbook) || [];
+      state.objectsBySheet = [];
+      state.objectUrls = [];
+      state.stylesBySheet = [];
+      state.rowStylesBySheet = [];
+      state.columnStylesBySheet = [];
+      state.richTextBySheet = [];
+      state.conditionalRulesBySheet = [];
+      state.defaultCellStyle = {};
+      state.freezeBySheet = [];
+      state.outlineInfo = [];
       state.outlineBySheet = [];
-      state.filterSpansBySheet = window.CellStyles.filters?.(workbook) || [];
-      state.threadsBySheet = window.CellStyles.threads?.(workbook) || [];
-      state.pivotsBySheet = window.CellStyles.pivots?.(workbook) || [];
-      state.sheetVisibility = window.CellStyles.sheetStates?.(workbook) || [];
-      state.validationsBySheet = window.CellStyles.validations?.(workbook) || [];
-      state.searchIndex = searchIndex;
+      state.filterSpansBySheet = [];
+      state.threadsBySheet = [];
+      state.pivotsBySheet = [];
+      state.sheetVisibility = [];
+      state.validationsBySheet = [];
+      state.searchIndex = workbook.SheetNames.map(() => undefined);
       state.revealHiddenBySheet = [];
       state.showFormulasBySheet = [];
-      state.zoom = 1;
+      const recall = window.SessionStore.recall(file);
+      const recalledSheet = recall?.sheet
+        ? workbook.SheetNames.indexOf(recall.sheet)
+        : 0;
+      state.viewQuery = recall?.viewQuery || "";
+      state.zoom = ZOOMS.includes(recall?.zoom) ? recall.zoom : 1;
       updateZoomControls();
+      $("viewFilter").value = state.viewQuery;
       state.file = file;
+      if (file.sheetviewPath) state.file.sheetviewPath = file.sheetviewPath;
       state.workbook = workbook;
-      state.activeIndex = 0;
+      state.activeIndex = recalledSheet >= 0 ? recalledSheet : 0;
       $("fileName").textContent = file.name;
       document.querySelector(".file-icon").textContent = [
         "csv",
@@ -885,8 +828,14 @@
       $("fileName").title = file.name;
       elements.empty.classList.add("hidden");
       elements.viewer.classList.remove("hidden");
-      activateSheet(0);
+      activateSheet(state.activeIndex);
       elements.toast.classList.add("hidden");
+      const openToken = ++state.openToken;
+      await loadWorkbookExtras(workbook, ext);
+      if (openToken !== state.openToken || state.workbook !== workbook) return;
+      activateSheet(state.activeIndex, { preserveSearch: true });
+      rememberView();
+      renderRecentFiles();
     } catch (error) {
       console.error("Failed to open file:", error);
       if (ext === "cell") {
@@ -902,6 +851,83 @@
           7000,
         );
       }
+    }
+  }
+
+  async function loadWorkbookExtras(workbook, ext) {
+    let objects = { sheets: [], urls: [] };
+    if (["xlsx", "xlsm", "cell"].includes(ext)) {
+      try {
+        objects = window.CellObjects.extract(workbook);
+      } catch (error) {
+        console.warn("Failed to read embedded objects:", error);
+      }
+    }
+    let cellStyles = null;
+    if (["xlsx", "xlsm", "cell"].includes(ext)) {
+      try {
+        cellStyles = await readFormatting(workbook);
+      } catch (error) {
+        console.warn("Failed to read workbook formatting:", error);
+      }
+    }
+    state.objectsBySheet = objects.sheets;
+    state.objectUrls = objects.urls;
+    state.stylesBySheet = cellStyles?.sheets || [];
+    state.rowStylesBySheet = cellStyles?.rowStyles || [];
+    state.columnStylesBySheet = cellStyles?.columnStyles || [];
+    state.richTextBySheet = cellStyles?.richText || [];
+    state.conditionalRulesBySheet = cellStyles?.conditionalRules || [];
+    state.defaultCellStyle = cellStyles?.defaultStyle || {};
+    state.freezeBySheet = window.CellStyles.freezePanes(workbook);
+    state.outlineInfo = window.CellStyles.outlines?.(workbook) || [];
+    state.filterSpansBySheet = window.CellStyles.filters?.(workbook) || [];
+    state.threadsBySheet = window.CellStyles.threads?.(workbook) || [];
+    state.pivotsBySheet = window.CellStyles.pivots?.(workbook) || [];
+    state.sheetVisibility = window.CellStyles.sheetStates?.(workbook) || [];
+    state.validationsBySheet = window.CellStyles.validations?.(workbook) || [];
+  }
+
+  function sheetCellText(r, c) {
+    const textRows = state.sheet?.["!text"]?.rows;
+    if (textRows) return textRows[r]?.[c] || "";
+    return displayText(state.sheet?.[`${columnName(c)}${r + 1}`]);
+  }
+
+  function applyViewFilter() {
+    const cols = Math.min(state.colCount, Math.max(state.actualCols, 1));
+    state.viewHiddenRows = viewHiddenRows(state.rowCount, cols, state.viewQuery, sheetCellText);
+    const hidden = state.viewHiddenRows.filter(Boolean).length;
+    const input = $("viewFilter");
+    input.title = hidden
+      ? `Hides ${countLabel(hidden, "row")} in this view. The file is not changed.`
+      : "Hide rows that do not contain this text. The file is not changed.";
+  }
+
+  function rememberView() {
+    if (!state.file || !state.workbook) return;
+    window.SessionStore.remember(state.file, {
+      sheet: state.workbook.SheetNames[state.activeIndex] || "",
+      zoom: state.zoom,
+      viewQuery: state.viewQuery,
+      path: state.file.sheetviewPath || "",
+    });
+  }
+
+  function renderRecentFiles() {
+    const host = $("recentList");
+    const wrap = $("recentFiles");
+    const entries = window.SessionStore.list();
+    wrap.classList.toggle("hidden", entries.length === 0);
+    host.replaceChildren();
+    for (const entry of entries) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "recent-file";
+      button.textContent = entry.name;
+      button.title = entry.path || "Choose this file again";
+      button.addEventListener("click", () => openRecent(entry));
+      host.append(button);
     }
   }
 
@@ -1029,6 +1055,7 @@
     state.filterSpans = state.filterSpansBySheet[index] || [];
     state.naturalRowHeights = state.rowHeights.slice();
     state.naturalColumnWidths = state.columnWidths.slice();
+    applyViewFilter();
     applyHiddenBases();
     applyFreezeLayout(state.freezeBySheet[index]);
     const origin = {
@@ -1066,6 +1093,7 @@
     updateFormulaButton();
     renderRows();
     updateLimitNotice();
+    rememberView();
     if (deferWrap) measureWrappedHeightsLater(state.measureToken, sourceRows);
   }
 
@@ -1173,11 +1201,12 @@
         caption.textContent = item.name || item.chartData.title || "Chart";
         card.append(caption);
       } else {
-        const text = document.createElement("span");
-        text.textContent = item.type === "text"
-          ? item.text
-          : `${item.name || "Chart"} has no saved preview or cached bar, line, or pie values, so only its place is marked.`;
-        card.append(text);
+        if (item.type === "text") appendTextRuns(card, item);
+        else {
+          const text = document.createElement("span");
+          text.textContent = `${item.name || "Chart"} has no saved preview or cached bar, line, or pie values, so only its place is marked.`;
+          card.append(text);
+        }
       }
       elements.sheetObjectList.append(card);
     }
@@ -1567,6 +1596,22 @@
     };
   }
 
+  function appendTextRuns(node, item) {
+    const runs = item.runs?.filter((run) => run.text) || [];
+    if (!runs.length) {
+      node.append(document.createTextNode(item.text || ""));
+      return;
+    }
+    for (const run of runs) {
+      const span = document.createElement("span");
+      span.textContent = run.text;
+      if (run.size) span.style.fontSize = `${run.size}px`;
+      if (run.color) span.style.color = run.color;
+      if (run.bold) span.style.fontWeight = "700";
+      node.append(span);
+    }
+  }
+
   function chartGraphic(chartData) {
     const graphic = document.createElement("div");
     graphic.className = "chart-graphic";
@@ -1600,7 +1645,7 @@
         picture.alt = item.name || "Embedded image";
         node.append(picture);
       } else if (item.type === "text") {
-        node.textContent = item.text;
+        appendTextRuns(node, item);
       } else if (item.chartData) {
         node.classList.add("grid-object-chart-drawn");
         node.append(chartGraphic(item.chartData));
@@ -1996,6 +2041,7 @@
     updateZoomControls();
     scrollCellIntoView(state.selected.r, state.selected.c);
     elements.gridViewport.focus({ preventScroll: true });
+    rememberView();
   }
 
   function stepZoom(direction) {
@@ -2204,6 +2250,11 @@
     state.showFormulasBySheet[state.activeIndex] = next;
     state.rowRenderKey++;
     updateFormulaButton();
+    if (state.viewQuery) {
+      applyViewFilter();
+      applyHiddenBases();
+      applyFreezeLayout(state.freeze);
+    }
     if (state.query) runSearch();
     else renderRows();
     if (next && !state.cellKeys.some((key) => formulaText(state.sheet[key])))
@@ -2462,29 +2513,6 @@
     scheduleRender();
   }
 
-  function sheetCsv() {
-    const rowLimit = Math.min(state.rowCount, Math.max(state.actualRows, 1));
-    const colLimit = Math.min(state.colCount, Math.max(state.actualCols, 1));
-    const textRows = state.sheet["!text"]?.rows;
-    const lines = [];
-    for (let r = 0; r < rowLimit; r++) {
-      if (state.rowHeights[r] === 0) continue;
-      const values = [];
-      let lastValue = -1;
-      for (let c = 0; c < colLimit; c++) {
-        if (state.columnWidths[c] === 0) continue;
-        const text = textRows
-          ? (textRows[r]?.[c] || "")
-          : displayText(state.sheet[`${columnName(c)}${r + 1}`]);
-        values.push(window.CsvText.csvField(text));
-        if (text) lastValue = values.length;
-      }
-      lines.push(lastValue >= 0 ? values.slice(0, lastValue).join(",") : "");
-    }
-    while (lines.length && lines.at(-1) === "") lines.pop();
-    return lines.join("\r\n");
-  }
-
   function exportFileName() {
     const base = (state.file?.name || "sheet").replace(/\.[^.]+$/, "") || "sheet";
     const sheetName = state.workbook.SheetNames[state.activeIndex] || "sheet";
@@ -2493,33 +2521,130 @@
 
   async function exportSheet() {
     if (!state.sheet) return;
-    const contents = `\uFEFF${sheetCsv()}`;
     const defaultName = exportFileName();
     const invoke = window.__TAURI__?.core?.invoke;
-    if (invoke) {
-      try {
-        const saved = await invoke("save_text_file", { defaultName, contents });
-        if (saved) showToast("Exported the displayed values.");
-      } catch (error) {
-        console.error("Export failed:", error);
-        showToast("Could not export this sheet.", true);
+    let started = false;
+    try {
+      if (invoke) {
+        started = await invoke("begin_text_export", { defaultName });
+        if (!started) return;
       }
-      return;
+      const chunks = [];
+      const rowLimit = Math.min(state.rowCount, Math.max(state.actualRows, 1));
+      const colLimit = Math.min(state.colCount, Math.max(state.actualCols, 1));
+      let lines = [];
+      let pendingBlank = [];
+      let wrote = false;
+      const flush = async () => {
+        if (!lines.length) return;
+        const chunk = `${wrote ? "" : "\uFEFF"}${lines.join("")}`;
+        wrote = true;
+        lines = [];
+        if (invoke) await invoke("write_text_export", { chunk });
+        else chunks.push(chunk);
+        await yieldToUi();
+      };
+      for (let r = 0; r < rowLimit; r += 1) {
+        if (state.rowHeights[r] === 0) continue;
+        const values = [];
+        let last = -1;
+        for (let c = 0; c < colLimit; c += 1) {
+          if (state.columnWidths[c] === 0) continue;
+          const text = sheetCellText(r, c);
+          values.push(window.CsvText.csvField(text));
+          if (text) last = values.length;
+        }
+        const line = `${last >= 0 ? values.slice(0, last).join(",") : ""}\r\n`;
+        if (last < 0) {
+          pendingBlank.push(line);
+          continue;
+        }
+        lines.push(...pendingBlank, line);
+        pendingBlank = [];
+        if (lines.length >= 2000) await flush();
+      }
+      await flush();
+      if (invoke) {
+        await invoke("finish_text_export");
+        showToast("Exported the displayed values.");
+        return;
+      }
+      const url = URL.createObjectURL(new Blob(chunks, { type: "text/csv;charset=utf-8" }));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = defaultName;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      showToast("Exported the displayed values.");
+    } catch (error) {
+      console.error("Export failed:", error);
+      if (invoke && started) {
+        try {
+          await invoke("cancel_text_export");
+        } catch {
+          // The partial file is removed on the next export.
+        }
+      }
+      showToast("Could not export this sheet.", true);
     }
-    const url = URL.createObjectURL(new Blob([contents], { type: "text/csv;charset=utf-8" }));
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = defaultName;
-    document.body.append(link);
-    link.click();
-    link.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-    showToast("Exported the displayed values.");
   }
 
   function printView() {
     if (!state.sheet) return;
+    const rowCount = Math.min(state.rowCount, Math.max(state.actualRows, 1));
+    const colCount = Math.min(state.colCount, Math.max(state.actualCols, 1));
+    const plan = window.PrintPages.plan({
+      rowCount,
+      colCount,
+      hiddenRow: (r) => Boolean(state.viewHiddenRows[r]) || (!revealHidden() && state.rowConcealed[r]),
+      hiddenCol: (c) => !revealHidden() && state.colConcealed[c],
+    });
+    if (!plan.pages.length) {
+      showToast("Nothing visible to print.", true);
+      return;
+    }
+    const root = document.createElement("div");
+    root.className = "print-root";
+    const heading = document.createElement("h1");
+    heading.textContent = `${state.file?.name || "Sheet"} — ${state.workbook.SheetNames[state.activeIndex]}`;
+    root.append(heading);
+    for (const page of plan.pages) {
+      const section = document.createElement("section");
+      section.className = "print-page";
+      const table = document.createElement("table");
+      const head = document.createElement("tr");
+      head.append(document.createElement("th"));
+      for (const c of page.cols) {
+        const cell = document.createElement("th");
+        cell.textContent = columnName(c);
+        head.append(cell);
+      }
+      table.append(head);
+      for (const r of page.rows) {
+        const row = document.createElement("tr");
+        const label = document.createElement("th");
+        label.textContent = String(r + 1);
+        row.append(label);
+        for (const c of page.cols) {
+          const cell = document.createElement("td");
+          cell.textContent = sheetCellText(r, c);
+          row.append(cell);
+        }
+        table.append(row);
+      }
+      section.append(table);
+      root.append(section);
+    }
+    if (plan.truncated) {
+      const note = document.createElement("p");
+      note.textContent = "Printing the first 40 pages of the used range.";
+      root.append(note);
+    }
+    document.body.append(root);
     window.print();
+    root.remove();
   }
 
   function copySelection(event) {
@@ -2677,6 +2802,7 @@
         : (state.activeIndex + offset) % state.workbook.SheetNames.length;
       const index = state.searchIndex[sheetIndex];
       // A null entry is a text sheet too large to index. Scan its stored rows.
+      if (index === undefined) continue;
       if (index == null) {
         const rows = state.workbook.Sheets[state.workbook.SheetNames[sheetIndex]]?.["!text"]?.rows;
         if (!rows) continue;
@@ -2718,16 +2844,25 @@
   let searchTimer = 0;
   let searchDirty = false;
 
-  function runSearch({ jump = true } = {}) {
+  async function runSearch({ jump = true } = {}) {
     if (!state.workbook) return;
     readSearchSettings();
     const raw = elements.search.value.trim();
     state.query = state.searchMatchCase ? raw : raw.toLocaleLowerCase();
     state.matchIndex = -1;
-    if (state.query) state.matches = collectMatches(state.query);
-    else {
+    if (!state.query) {
       state.matches = [];
       state.searchTruncated = false;
+    } else {
+      const count = state.searchThisSheet ? 1 : state.workbook.SheetNames.length;
+      for (let offset = 0; offset < count; offset += 1) {
+        const sheetIndex = state.searchThisSheet
+          ? state.activeIndex
+          : (state.activeIndex + offset) % state.workbook.SheetNames.length;
+        await ensureSearchIndex(sheetIndex);
+      }
+      if (!state.workbook) return;
+      state.matches = collectMatches(state.query);
     }
     updateSearchCount();
     // A partial query must not pull the view onto another sheet. Next, Enter,
@@ -2766,7 +2901,39 @@
     if (concealed) showToast(concealed);
   }
 
-  function openPicker() {
+  async function openRecent(entry) {
+    const invoke = window.__TAURI__?.core?.invoke;
+    if (entry?.path && invoke) {
+      try {
+        const bytes = await invoke("read_recent_file", { path: entry.path });
+        const file = new File([new Uint8Array(bytes)], entry.name);
+        file.sheetviewPath = entry.path;
+        await openFile(file);
+        return;
+      } catch (error) {
+        console.error("Could not reopen a recent file:", error);
+        showToast("Choose that file again.", true);
+      }
+    }
+    openPicker();
+  }
+
+  async function openPicker() {
+    const invoke = window.__TAURI__?.core?.invoke;
+    if (invoke) {
+      try {
+        const picked = await invoke("pick_spreadsheet");
+        if (!picked) return;
+        const bytes = await invoke("take_picked_file");
+        const file = new File([new Uint8Array(bytes)], picked.name);
+        file.sheetviewPath = picked.path;
+        await openFile(file);
+      } catch (error) {
+        console.error("Failed to open file:", error);
+        showToast("The file could not be opened.", true);
+      }
+      return;
+    }
     elements.fileInput.click();
   }
   $("openButton").addEventListener("click", openPicker);
@@ -3130,7 +3297,10 @@
       const name = await invoke("startup_file_name");
       if (!name) return;
       const bytes = await invoke("read_startup_file");
-      await openFile(new File([new Uint8Array(bytes)], name));
+      const path = await invoke("startup_file_path");
+      const file = new File([new Uint8Array(bytes)], name);
+      if (path) file.sheetviewPath = path;
+      await openFile(file);
     } catch (error) {
       console.error("Failed to open the file passed to the app:", error);
       showToast("Could not open the linked file. Check that it still exists.", true, 7000);
@@ -3200,5 +3370,19 @@
     prepareUpdate();
   }
 
+  let viewTimer = 0;
+  $("viewFilter").addEventListener("input", () => {
+    clearTimeout(viewTimer);
+    viewTimer = setTimeout(() => {
+      if (!state.sheet) return;
+      state.viewQuery = $("viewFilter").value.trim();
+      applyViewFilter();
+      applyHiddenBases();
+      applyFreezeLayout(state.freeze);
+      renderRows();
+      rememberView();
+    }, 160);
+  });
+  renderRecentFiles();
   openStartupFile();
 })();

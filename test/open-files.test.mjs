@@ -23,26 +23,31 @@ function openText(bytes, ext) {
 }
 
 // Runs docs/parse-worker.js with the options app.js sends.
-function openWorkbook(bytes, ext) {
+async function openWorkbook(bytes, ext) {
   const replies = [];
   const self = {
-    importScripts: () => { self.XLSX = XLSX; },
+    importScripts: () => {
+      self.XLSX = XLSX;
+      self.BinarySheet = require("../docs/binary-sheet.js");
+    },
     postMessage: (message) => replies.push(message),
   };
   vm.runInNewContext(
     readFileSync(new URL("../docs/parse-worker.js", import.meta.url), "utf8"),
     { self },
   );
-  self.onmessage({
+  await self.onmessage({
     data: {
       input: bytes,
+      kind: ext,
       options: {
         type: "array",
         cellFormula: true,
         cellText: true,
+        cellComments: true,
         cellHTML: false,
         cellStyles: true,
-        bookFiles: ["xlsx", "xlsm", "cell"].includes(ext),
+        bookFiles: ["xlsx", "xlsm", "cell", "xls"].includes(ext),
       },
     },
   });
@@ -95,8 +100,8 @@ test("exported fields read back as the same text", () => {
 });
 
 for (const ext of ["xlsx", "xlsm", "xlsb", "xls", "ods"]) {
-  test(`${ext} files keep Korean text, numbers, formulas, and sheet names`, () => {
-    const { workbook, error } = openWorkbook(written(ext), ext);
+  test(`${ext} files keep Korean text, numbers, formulas, and sheet names`, async () => {
+    const { workbook, error } = await openWorkbook(written(ext), ext);
     assert.equal(error, undefined);
     assert.deepEqual([...workbook.SheetNames], ["매출", "Sheet2"]);
     const sheet = workbook.Sheets["매출"];
@@ -112,7 +117,7 @@ for (const ext of ["xlsx", "xlsm", "xlsb", "xls", "ods"]) {
   });
 }
 
-test("HanCell rich text with hs:size opens as plain text", () => {
+test("HanCell rich text with hs:size opens as plain text", async () => {
   const main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
   const rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
   const pkg = "http://schemas.openxmlformats.org/package/2006";
@@ -125,14 +130,14 @@ test("HanCell rich text with hs:size opens as plain text", () => {
     "xl/sharedStrings.xml": `${head}<sst xmlns="${main}" xmlns:hs="http://schemas.haansoft.com/office/spreadsheet/8.0" count="1" uniqueCount="1"><si><r><rPr><b/><sz val="11"/><hs:size val="1100"/></rPr><t>굵은</t></r><r><t xml:space="preserve"> 글자</t></r></si></sst>`,
     "xl/worksheets/sheet1.xml": `${head}<worksheet xmlns="${main}"><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c></row></sheetData></worksheet>`,
   }));
-  const { workbook, error } = openWorkbook(bytes, "cell");
+  const { workbook, error } = await openWorkbook(bytes, "cell");
   assert.equal(error, undefined);
   assert.equal(workbook.Sheets["한셀"].A1.v, "굵은 글자");
 });
 
-test("a damaged workbook reports an error instead of throwing", () => {
+test("a damaged workbook reports an error instead of throwing", async () => {
   const damaged = written("xlsx").slice(0, 600);
-  const reply = openWorkbook(damaged, "xlsx");
+  const reply = await openWorkbook(damaged, "xlsx");
   assert.equal(reply.workbook, undefined);
   assert.ok(reply.error.length > 0);
 });

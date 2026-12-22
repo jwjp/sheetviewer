@@ -4,8 +4,17 @@
 
 ## Unreleased
 
-- Draw a bar, line, or pie chart from cached series values when a chart has no preview image. The workbook is not recalculated.
+## 0.1.30 — Faster open and fuller sheets
+
+- Show the sheet before its search index is built, then index that sheet when you search.
+- Draw a bar, line, or pie chart from cached series values when a chart has no preview image, and show cached axis titles on bar and line charts. The workbook is not recalculated.
+- Keep size, bold, and color on drawing text when the file stores them.
+- Read hidden rows, hidden columns, notes, and frozen panes from XLS, XLSB, and ODS when the file stores them.
 - Read CSV, TSV, and TXT files past 100,000 rows, up to the first 1,000,000 rows. The rows are parsed without building a workbook cell for each value. Excel files still show the first 100,000 rows.
+- Export CSV in pieces. The Windows app stops an export at 512 MB.
+- Print the visible used range in pages of 32 rows and 8 columns, up to 40 pages.
+- Filter rows in this view without changing the file.
+- Remember the last sheet, zoom, and view filter for recent files on this device. The Windows app reopens a file it recorded. The browser asks you to choose the file again.
 
 ## 0.1.29 — Clearer sheets
 

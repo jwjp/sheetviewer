@@ -221,5 +221,47 @@
     return /[",\r\n]/.test(value) ? `"${value.replaceAll('"', '""')}"` : value;
   }
 
-  return { csvField, decodeCsv, detectDelimiter, openReader, parseDelimited, textMatches };
+  // Yields CSV text in chunks so a tall sheet does not become one string first.
+  function csvChunks({
+    rowLimit,
+    colLimit,
+    hiddenRow = () => false,
+    hiddenCol = () => false,
+    cellAt,
+    rowsPerChunk = 2000,
+  }) {
+    const chunks = [];
+    let lines = [];
+    let pendingBlank = [];
+    let started = false;
+    const pushChunk = () => {
+      if (!lines.length) return;
+      chunks.push(`${started ? "" : "\uFEFF"}${lines.join("")}`);
+      started = true;
+      lines = [];
+    };
+    for (let r = 0; r < rowLimit; r += 1) {
+      if (hiddenRow(r)) continue;
+      const values = [];
+      let last = -1;
+      for (let c = 0; c < colLimit; c += 1) {
+        if (hiddenCol(c)) continue;
+        const text = cellAt(r, c) || "";
+        values.push(csvField(text));
+        if (text) last = values.length;
+      }
+      const line = `${last >= 0 ? values.slice(0, last).join(",") : ""}\r\n`;
+      if (last < 0) {
+        pendingBlank.push(line);
+        continue;
+      }
+      lines.push(...pendingBlank, line);
+      pendingBlank = [];
+      if (lines.length >= rowsPerChunk) pushChunk();
+    }
+    pushChunk();
+    return chunks;
+  }
+
+  return { csvField, csvChunks, decodeCsv, detectDelimiter, openReader, parseDelimited, textMatches };
 });

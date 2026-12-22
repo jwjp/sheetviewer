@@ -1,11 +1,11 @@
 {
   "name": "sheetview",
   "private": true,
-  "version": "0.1.30",
+  "version": "0.1.31",
   "description": "Offline CSV, Excel and HanCell viewer",
   "scripts": {
     "tauri": "tauri",
-    "test": "node --test test/parsers.test.mjs test/sheet-logic.test.mjs test/csv-text.test.mjs test/open-files.test.mjs test/viewer-tools.test.mjs test/binary-sheet.test.mjs",
+    "test": "node --test test/parsers.test.mjs test/sheet-logic.test.mjs test/csv-text.test.mjs test/open-files.test.mjs test/viewer-tools.test.mjs test/binary-sheet.test.mjs test/formula-calc.test.mjs test/i18n.test.mjs",
     "test:browser": "playwright test",
     "desktop:dev": "tauri dev",
     "desktop:build": "tauri build --config src-tauri/tauri.local.conf.json",

@@ -4,6 +4,13 @@
 
 ## Unreleased
 
+## 0.1.31 — Calculated formulas and a Korean interface
+
+- Add Calculate. It recomputes stored formulas for this session from the saved inputs and does not change the file. The grid starts with the saved values, and that choice is not remembered.
+- A formula the viewer cannot calculate, including a circular reference, keeps its saved value. The app says when some formulas still show saved values.
+- While Calculate is on and Formulas is off, the grid, find, copy, export, view filter, and selection statistics use the calculated results.
+- Open the interface in Korean, and switch to English from the top bar. The choice stays on this device.
+
 ## 0.1.30 — Faster open and fuller sheets
 
 - Show the sheet before its search index is built, then index that sheet when you search.

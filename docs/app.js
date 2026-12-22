@@ -127,6 +127,9 @@
     showFormulasBySheet: [],
     zoom: 1,
     searchIndex: [],
+    calculate: false,
+    calc: null,
+    extension: "",
     viewQuery: "",
     viewHiddenRows: [],
     searchTruncated: false,
@@ -140,6 +143,7 @@
     rowRenderKey: 0,
   };
   let toastTimer = 0;
+  let searchGeneration = 0;
   let dragDepth = 0;
   let notePinned = false;
   let wheelZoom = 0;
@@ -162,8 +166,13 @@
     return name.split(".").pop().toLowerCase();
   }
 
-  function countLabel(count, singular, plural = `${singular}s`) {
-    return `${count.toLocaleString("en-US")} ${count === 1 ? singular : plural}`;
+  function t(key, values) {
+    return window.SheetviewI18n.t(key, values);
+  }
+
+  function countLabel(count, kind) {
+    const formatted = count.toLocaleString(window.SheetviewI18n.locale());
+    return t(`count.${kind}.${count === 1 ? "one" : "many"}`, { n: formatted });
   }
 
   function selectionBounds() {
@@ -380,11 +389,11 @@
       button.textContent = String(level);
       const expandsAll = level === depth + 1;
       button.title = expandsAll
-        ? "Show every group. This does not change the file."
-        : `Hide groups at level ${level} and deeper. This does not change the file.`;
+        ? t("outline.showAll")
+        : t("outline.hide", { level });
       button.setAttribute("aria-label", expandsAll
-        ? "Show every group"
-        : `Hide groups at level ${level} and deeper`);
+        ? t("outline.showAllShort")
+        : t("outline.hideShort", { level }));
       button.setAttribute("aria-pressed", String(outlineMatchesLevel(level)));
       button.addEventListener("click", () => setOutlineLevel(level));
       host.append(button);
@@ -401,10 +410,8 @@
     button.type = "button";
     button.className = "outline-toggle";
     button.textContent = closed ? "+" : "−";
-    button.title = closed
-      ? "Expand this group. This does not change the file."
-      : "Collapse this group. This does not change the file.";
-    button.setAttribute("aria-label", closed ? "Expand group" : "Collapse group");
+    button.title = closed ? t("outline.expand") : t("outline.collapse");
+    button.setAttribute("aria-label", closed ? t("outline.expandShort") : t("outline.collapseShort"));
     button.addEventListener("pointerdown", (event) => {
       if (event.button !== 0) return;
       event.preventDefault();
@@ -439,15 +446,11 @@
 
   function concealmentMessage(r, c) {
     if (state.rowHeights[r] !== 0 && state.columnWidths[c] !== 0) return "";
-    if (state.viewHiddenRows[r])
-      return "That cell is hidden by the view filter. Clear the filter to see it.";
-    if (!revealHidden() && state.rowHidden[r] && rowInActiveFilter(r))
-      return "That cell is hidden by a filter. Use Show hidden to see it.";
-    if (!revealHidden() && (state.rowManualHidden[r] || state.colManualHidden[c]))
-      return "That cell is hidden in the file. Use Show hidden to see it.";
-    if (!revealHidden() && (state.rowConcealed[r] || state.colConcealed[c]))
-      return "That cell is inside a collapsed group. Expand the group to see it.";
-    return "That cell is hidden by the frozen pane. Unfreeze to see it.";
+    if (state.viewHiddenRows[r]) return t("hidden.view");
+    if (!revealHidden() && state.rowHidden[r] && rowInActiveFilter(r)) return t("hidden.filter");
+    if (!revealHidden() && (state.rowManualHidden[r] || state.colManualHidden[c])) return t("hidden.file");
+    if (!revealHidden() && (state.rowConcealed[r] || state.colConcealed[c])) return t("hidden.group");
+    return t("hidden.freeze");
   }
 
   function frozenRowHeight() {
@@ -606,13 +609,81 @@
     return cell.f.charAt(0) === "=" ? cell.f : `=${cell.f}`;
   }
 
-  // Formula view replaces the grid text only. Statistics stay on stored numbers.
-  function displayText(cell) {
+  function activeSheetName() {
+    return state.workbook?.SheetNames?.[state.activeIndex] || "";
+  }
+
+  function ensureCalc() {
+    if (!state.workbook || !window.FormulaCalc) return null;
+    if (!state.calc) {
+      state.calc = window.FormulaCalc.create(state.workbook, {
+        maxRows: MAX_ROWS,
+        maxCols: MAX_COLS,
+        columnName,
+        decodeRange: (ref) => XLSX.utils.decode_range(ref),
+      });
+    }
+    return state.calc;
+  }
+
+  // A null result means the cell is not a formula, or the formula could not be calculated.
+  function calculatedText(cell, sheetName, r, c) {
+    if (!state.calculate || !cell?.f || r == null || c == null) return null;
+    const calc = ensureCalc();
+    if (!calc) return null;
+    return calc.text(sheetName || activeSheetName(), r, c);
+  }
+
+  // Formula view keeps the stored formula text. Calculation replaces saved values only while it is off.
+  function displayText(cell, sheetName, r, c) {
     if (showFormulas()) {
       const formula = formulaText(cell);
       if (formula) return formula;
     }
+    const calculated = calculatedText(cell, sheetName, r, c);
+    if (calculated != null) return calculated;
     return cellText(cell);
+  }
+
+  function activeSheetHasFormulas() {
+    if (!state.sheet || state.sheet["!text"]) return false;
+    return state.cellKeys.some((key) => formulaText(state.sheet[key]));
+  }
+
+  function warmActiveFormulas() {
+    if (!state.calc || !state.sheet || state.sheet["!text"]) return;
+    const name = activeSheetName();
+    for (const key of state.cellKeys) {
+      if (!formulaText(state.sheet[key])) continue;
+      const address = XLSX.utils.decode_cell(key);
+      state.calc.text(name, address.r, address.c);
+    }
+  }
+
+  // Selection statistics use stored numbers while formula view is on.
+  function rebuildStats() {
+    if (!state.sheet || state.sheet["!text"]) {
+      state.statCells = [];
+      return;
+    }
+    const name = activeSheetName();
+    const useCalc = state.calculate && !showFormulas() && state.calc;
+    const cells = [];
+    for (const key of state.cellKeys) {
+      const address = XLSX.utils.decode_cell(key);
+      const cell = state.sheet[key];
+      let text = cellText(cell);
+      let number = cell?.t === "n" && Number.isFinite(Number(cell.v)) ? Number(cell.v) : null;
+      if (useCalc && cell?.f) {
+        const calculated = state.calc.text(name, address.r, address.c);
+        if (calculated != null) {
+          text = calculated;
+          number = state.calc.number(name, address.r, address.c);
+        }
+      }
+      if (text) cells.push({ r: address.r, c: address.c, number });
+    }
+    state.statCells = cells;
   }
 
   function cellFillColor(cell) {
@@ -702,36 +773,53 @@
     return result;
   }
 
+  function clearSearchIndex() {
+    searchGeneration += 1;
+    if (!state.workbook) {
+      state.searchIndex = [];
+      return;
+    }
+    state.searchIndex = state.workbook.SheetNames.map(() => undefined);
+  }
+
   async function ensureSearchIndex(sheetIndex) {
     if (!state.workbook || state.searchIndex[sheetIndex] !== undefined) return;
-    const sheet = state.workbook.Sheets[state.workbook.SheetNames[sheetIndex]];
-    state.searchIndex[sheetIndex] = await window.SearchIndex.build(sheet, {
+    const generation = searchGeneration;
+    const name = state.workbook.SheetNames[sheetIndex];
+    const sheet = state.workbook.Sheets[name];
+    if (state.calculate) ensureCalc();
+    const built = await window.SearchIndex.build(sheet, {
       maxRows: MAX_ROWS,
       maxCols: MAX_COLS,
       columnName,
-      cellText,
+      cellText: (cell, coordinate) => {
+        if (state.calculate && cell?.f && coordinate && state.calc) {
+          const text = state.calc.text(name, coordinate.r, coordinate.c);
+          if (text != null) return text;
+        }
+        return cellText(cell);
+      },
       formulaText,
       decodeCell: (address) => XLSX.utils.decode_cell(address),
       yieldEvery: 4000,
       yield: yieldToUi,
     });
+    if (generation !== searchGeneration || state.searchIndex[sheetIndex] !== undefined) return;
+    state.searchIndex[sheetIndex] = built;
   }
 
   async function openFile(file) {
     if (!file) return;
     const ext = extension(file.name);
     if (!ACCEPTED.has(ext)) {
-      showToast(
-        "Supported files: CSV, TSV, TXT, XLSX, XLS, XLSM, XLSB, ODS, and CELL.",
-        true,
-      );
+      showToast(t("file.bad"), true);
       return;
     }
     if (file.size > MAX_FILE_BYTES) {
-      showToast("Files must be 30 MB or smaller.", true);
+      showToast(t("file.large"), true);
       return;
     }
-    showToast("Opening file…", false, 30000);
+    showToast(t("file.opening"), false, 30000);
     try {
       const buffer = await file.arrayBuffer();
       if (ext === "cell") {
@@ -798,9 +886,13 @@
       state.pivotsBySheet = [];
       state.sheetVisibility = [];
       state.validationsBySheet = [];
+      searchGeneration += 1;
       state.searchIndex = workbook.SheetNames.map(() => undefined);
       state.revealHiddenBySheet = [];
       state.showFormulasBySheet = [];
+      state.calculate = false;
+      state.calc = null;
+      state.extension = ext;
       const recall = window.SessionStore.recall(file);
       const recalledSheet = recall?.sheet
         ? workbook.SheetNames.indexOf(recall.sheet)
@@ -823,8 +915,7 @@
         : ext === "cell"
           ? "H"
           : "X";
-      $("fileMeta").textContent =
-        `${formatBytes(file.size)} · ${countLabel(workbook.SheetNames.length, "sheet")} · ${ext === "cell" ? "Cell values, fills, images, and drawing text (simplified layout)" : "Read only"}`;
+      updateFileMeta();
       $("fileName").title = file.name;
       elements.empty.classList.add("hidden");
       elements.viewer.classList.remove("hidden");
@@ -838,19 +929,8 @@
       renderRecentFiles();
     } catch (error) {
       console.error("Failed to open file:", error);
-      if (ext === "cell") {
-        showToast(
-          "This .cell file could not be opened. In HanCell, use Save As to export it as XLSX or CSV, then open the exported file.",
-          true,
-          11000,
-        );
-      } else {
-        showToast(
-          "The file could not be opened. Check whether it is damaged or password protected.",
-          true,
-          7000,
-        );
-      }
+      if (ext === "cell") showToast(t("file.cellFail"), true, 11000);
+      else showToast(t("file.failDetail"), true, 7000);
     }
   }
 
@@ -891,7 +971,7 @@
   function sheetCellText(r, c) {
     const textRows = state.sheet?.["!text"]?.rows;
     if (textRows) return textRows[r]?.[c] || "";
-    return displayText(state.sheet?.[`${columnName(c)}${r + 1}`]);
+    return displayText(state.sheet?.[`${columnName(c)}${r + 1}`], activeSheetName(), r, c);
   }
 
   function applyViewFilter() {
@@ -900,8 +980,8 @@
     const hidden = state.viewHiddenRows.filter(Boolean).length;
     const input = $("viewFilter");
     input.title = hidden
-      ? `Hides ${countLabel(hidden, "row")} in this view. The file is not changed.`
-      : "Hide rows that do not contain this text. The file is not changed.";
+      ? t("filter.hides", { rows: countLabel(hidden, "row") })
+      : t("filter.title");
   }
 
   function rememberView() {
@@ -925,7 +1005,7 @@
       button.type = "button";
       button.className = "recent-file";
       button.textContent = entry.name;
-      button.title = entry.path || "Choose this file again";
+      button.title = entry.path || t("recent.choose");
       button.addEventListener("click", () => openRecent(entry));
       host.append(button);
     }
@@ -935,6 +1015,12 @@
     if (bytes < 1024) return `${bytes} B`;
     if (bytes < 1048576) return `${(bytes / 1024).toFixed(1)} KB`;
     return `${(bytes / 1048576).toFixed(1)} MB`;
+  }
+
+  function updateFileMeta() {
+    if (!state.file || !state.workbook) return;
+    $("fileMeta").textContent =
+      `${formatBytes(state.file.size)} · ${countLabel(state.workbook.SheetNames.length, "sheet")} · ${state.extension === "cell" ? t("file.meta.cell") : t("file.meta.readonly")}`;
   }
 
   function activateSheet(index, options = {}) {
@@ -957,18 +1043,14 @@
       maxRow = Math.max(maxRow, address.r);
       maxCol = Math.max(maxCol, address.c);
       const text = cellText(state.sheet[key]);
-      if (text) {
-        state.valueCellCount++;
-        const cell = state.sheet[key];
-        const number = cell?.t === "n" && Number.isFinite(Number(cell.v)) ? Number(cell.v) : null;
-        state.statCells.push({ r: address.r, c: address.c, number });
-      }
+      if (text) state.valueCellCount++;
       const formatting = formattingAt(key, address.r, address.c, state.sheet[key]);
       if (cellFillColor(state.sheet[key]) || formatting?.backgroundColor ||
           (formatting?.backgroundPattern && formatting.backgroundPattern !== "none") ||
           formatting?.backgroundBar)
         state.filledCellCount++;
     }
+    rebuildStats();
     if (!textGrid && maxRow < 0 && state.sheet["!ref"]) {
       try {
         const range = XLSX.utils.decode_range(state.sheet["!ref"]);
@@ -1077,7 +1159,7 @@
     $("sheetName").textContent = name;
     updateDimensionText();
     $("footerCount").textContent = state.filledCellCount
-      ? `${countLabel(state.valueCellCount, "value")} · ${countLabel(state.filledCellCount, "filled cell")}`
+      ? `${countLabel(state.valueCellCount, "value")} · ${countLabel(state.filledCellCount, "filled")}`
       : countLabel(state.valueCellCount, "cell");
     renderSheetObjects();
     renderTabs();
@@ -1091,6 +1173,7 @@
     updatePivotNotice();
     updateOutlineControls();
     updateFormulaButton();
+    updateCalcButton();
     renderRows();
     updateLimitNotice();
     rememberView();
@@ -1168,17 +1251,16 @@
     if (!hasValues) {
       elements.sheetNotice.textContent = state.filledCellCount
         ? objects.items.length
-          ? "No cell values. Fills appear in the grid, and embedded objects appear below."
-          : "No cell values. Content made with cell fills appears in the grid."
+          ? t("empty.both")
+          : t("empty.fills")
         : objects.items.length
-          ? "No cell values on this sheet. See the embedded objects below."
-          : "No cell values to display. This sheet may be an empty template or contain only formatting.";
+          ? t("empty.objects")
+          : t("empty.cells");
     }
     const total = objects.items.length + objects.plainShapes;
     elements.sheetObjects.classList.toggle("hidden", total === 0);
     elements.sheetObjects.open = !hasValues && total > 0;
-    elements.sheetObjectsSummary.textContent =
-      `${countLabel(total, "embedded object")} (also placed on the grid; position is approximate)`;
+    elements.sheetObjectsSummary.textContent = t("objects", { n: countLabel(total, "object") });
     elements.sheetObjectList.replaceChildren();
     for (const item of objects.items) {
       const card = document.createElement("div");
@@ -1198,13 +1280,13 @@
       } else if (item.chartData) {
         card.append(chartGraphic(item.chartData));
         const caption = document.createElement("span");
-        caption.textContent = item.name || item.chartData.title || "Chart";
+        caption.textContent = item.name || item.chartData.title || t("chart");
         card.append(caption);
       } else {
         if (item.type === "text") appendTextRuns(card, item);
         else {
           const text = document.createElement("span");
-          text.textContent = `${item.name || "Chart"} has no saved preview or cached bar, line, or pie values, so only its place is marked.`;
+          text.textContent = t("chart.missing", { name: item.name || t("chart") });
           card.append(text);
         }
       }
@@ -1213,7 +1295,9 @@
     if (objects.plainShapes) {
       const note = document.createElement("p");
       note.className = "sheet-objects-note";
-      note.textContent = `${countLabel(objects.plainShapes, "shape")} without text ${objects.plainShapes === 1 ? "is" : "are"} not displayed.`;
+      note.textContent = t(objects.plainShapes === 1 ? "shapes.one" : "shapes.many", {
+        n: countLabel(objects.plainShapes, "shape"),
+      });
       elements.sheetObjectList.append(note);
     }
   }
@@ -1230,14 +1314,14 @@
       if (visibility === "veryHidden") tab.classList.add("sheet-very-hidden");
       tab.textContent = name;
       tab.title = visibility === "hidden"
-        ? `${name} (hidden)`
+        ? t("tab.hidden", { name })
         : visibility === "veryHidden"
-          ? `${name} (very hidden)`
+          ? t("tab.veryHidden", { name })
           : name;
       if (visibility !== "visible") {
         const mark = document.createElement("span");
         mark.className = "sheet-tab-mark";
-        mark.textContent = visibility === "veryHidden" ? "very hidden" : "hidden";
+        mark.textContent = visibility === "veryHidden" ? t("mark.veryHidden") : t("mark.hidden");
         tab.append(document.createTextNode(" "), mark);
       }
       tab.setAttribute("aria-selected", String(index === state.activeIndex));
@@ -1261,7 +1345,7 @@
     header.style.width = `${gridWidth()}px`;
     const corner = document.createElement("div");
     corner.className = "grid-corner";
-    corner.title = "Select all cells";
+    corner.title = t("select.all");
     corner.addEventListener("pointerdown", (event) => {
       if (event.button !== 0) return;
       event.preventDefault();
@@ -1291,8 +1375,8 @@
       }
       if (wholeColumns && c >= bounds.firstCol && c <= bounds.lastCol)
         label.classList.add("selected");
-      label.title = `Select column ${columnName(c)}; drag to select more columns`;
-      label.setAttribute("aria-label", `Select column ${columnName(c)}`);
+      label.title = t("select.column", { name: columnName(c) });
+      label.setAttribute("aria-label", t("select.column", { name: columnName(c) }));
       label.append(document.createTextNode(columnName(c)));
       appendOutlineToggle(label, "col", c);
       label.addEventListener("pointerdown", (event) => {
@@ -1309,8 +1393,8 @@
       const handle = document.createElement("div");
       handle.className = "column-resize-handle";
       handle.dataset.col = String(c);
-      handle.title = `Drag to resize column ${columnName(c)}; double-click to fit contents`;
-      handle.setAttribute("aria-label", `Resize column ${columnName(c)}`);
+      handle.title = t("resize.column", { name: columnName(c) });
+      handle.setAttribute("aria-label", t("resize.column", { name: columnName(c) }));
       handle.addEventListener("pointerdown", startColumnResize);
       handle.addEventListener("dblclick", (event) => {
         event.preventDefault();
@@ -1348,16 +1432,22 @@
   function createGridCell(r, c, matchSet, bounds) {
     const address = `${columnName(c)}${r + 1}`;
     const cell = cellByPosition(r, c);
-    const value = cellText(cell);
+    const stored = cellText(cell);
     const showingFormula = showFormulas() && formulaText(cell) !== "";
-    const shown = showingFormula ? formulaText(cell) : value;
+    const calculated = showingFormula ? null : calculatedText(cell, activeSheetName(), r, c);
+    const shown = showingFormula ? formulaText(cell) : (calculated != null ? calculated : stored);
     const element = document.createElement("div");
     element.className = "grid-cell";
     for (const name of concealmentMarks(c, state.colConcealed)) element.classList.add(name);
     element.style.width = `${state.columnWidths[c]}px`;
     element.dataset.row = String(r);
     element.dataset.col = String(c);
-    if (cell?.t === "n" && !showingFormula) element.classList.add("is-number");
+    const numeric = !showingFormula && (
+      calculated != null
+        ? state.calc.number(activeSheetName(), r, c) != null
+        : cell?.t === "n"
+    );
+    if (numeric) element.classList.add("is-number");
     if (showingFormula) element.classList.add("shows-formula");
     const fill = cellFillColor(cell);
     if (fill) element.style.setProperty("--cell-fill", fill);
@@ -1390,7 +1480,7 @@
     const runs = state.richTextBySheet[state.activeIndex]?.get(address);
     if (formatting?.hideValue && !showingFormula) {
       // Icon-only conditional formatting still keeps the value in the formula bar.
-    } else if (!showingFormula && runs && runs.map((run) => run.text).join("") === value) {
+    } else if (!showingFormula && calculated == null && runs && runs.map((run) => run.text).join("") === stored) {
       for (const run of runs) {
         const part = document.createElement("span");
         part.textContent = run.text;
@@ -1444,8 +1534,8 @@
     const number = document.createElement("div");
     number.className = "grid-row-number";
     number.textContent = String(r + 1);
-    number.title = `Select row ${r + 1}; drag to select more rows`;
-    number.setAttribute("aria-label", `Select row ${r + 1}`);
+    number.title = t("select.row", { name: String(r + 1) });
+    number.setAttribute("aria-label", t("select.row", { name: String(r + 1) }));
     appendOutlineToggle(number, "row", r);
     if ((state.selectionScope === "rows" || state.selectionScope === "all") &&
         r >= bounds.firstRow && r <= bounds.lastRow)
@@ -1463,7 +1553,7 @@
     });
     const handle = document.createElement("div");
     handle.className = "row-resize-handle";
-    handle.title = `Drag to resize row ${r + 1}; double-click to fit contents`;
+    handle.title = t("resize.row", { name: String(r + 1) });
     handle.addEventListener("pointerdown", (event) => startRowResize(event, r));
     handle.addEventListener("dblclick", (event) => {
       event.preventDefault();
@@ -1642,14 +1732,14 @@
       if (item.type === "image" && item.url) {
         const picture = document.createElement("img");
         picture.src = item.url;
-        picture.alt = item.name || "Embedded image";
+        picture.alt = item.name || t("image.alt");
         node.append(picture);
       } else if (item.type === "text") {
         appendTextRuns(node, item);
       } else if (item.chartData) {
         node.classList.add("grid-object-chart-drawn");
         node.append(chartGraphic(item.chartData));
-      } else node.textContent = item.name || "Chart";
+      } else node.textContent = item.name || t("chart");
       host.append(node);
     }
   }
@@ -1770,14 +1860,15 @@
   }
 
   function formatStatNumber(value) {
+    const locale = window.SheetviewI18n.locale();
     const abs = Math.abs(value);
     if (abs !== 0 && (abs >= 1e15 || abs < 1e-6)) {
-      return value.toLocaleString("en-US", {
+      return value.toLocaleString(locale, {
         maximumSignificantDigits: 6,
         notation: "scientific",
       });
     }
-    return value.toLocaleString("en-US", { maximumFractionDigits: 6 });
+    return value.toLocaleString(locale, { maximumFractionDigits: 6 });
   }
 
   function updateSelectionStats() {
@@ -1814,9 +1905,9 @@
       }
     }
     const items = [];
-    if (numeric) items.push(["Average", formatStatNumber(sum / numeric)]);
-    items.push(["Count", count.toLocaleString("en-US")]);
-    if (numeric) items.push(["Sum", formatStatNumber(sum)]);
+    if (numeric) items.push([t("stat.average"), formatStatNumber(sum / numeric)]);
+    items.push([t("stat.count"), count.toLocaleString(window.SheetviewI18n.locale())]);
+    if (numeric) items.push([t("stat.sum"), formatStatNumber(sum)]);
     container.classList.remove("hidden");
     container.replaceChildren();
     for (const [label, value] of items) {
@@ -1866,7 +1957,7 @@
     for (const part of parts) {
       const block = document.createElement("p");
       if (part.reply) block.classList.add("comment-reply");
-      const label = [part.author, part.when, part.resolved ? "Resolved" : ""].filter(Boolean).join(" · ");
+      const label = [part.author, part.when, part.resolved ? t("resolved") : ""].filter(Boolean).join(" · ");
       if (label) {
         const author = document.createElement("strong");
         author.textContent = label;
@@ -1907,7 +1998,7 @@
     }
     const href = safeExternalUrl(target);
     if (!href) {
-      showToast("Only web and email links can be opened.", true);
+      showToast(t("link.onlyWeb"), true);
       return;
     }
     const invoke = window.__TAURI__?.core?.invoke;
@@ -1916,7 +2007,7 @@
         await invoke("open_link", { url: href });
       } catch (error) {
         console.error("Failed to open link:", error);
-        showToast("The link could not be opened.", true);
+        showToast(t("link.fail"), true);
       }
       return;
     }
@@ -1986,13 +2077,12 @@
       return false;
     };
     if (location.error === "empty") return false;
-    if (location.error === "sheet") return fail("That sheet is not in this file.");
-    if (location.error)
-      return fail("Enter a cell like A1, a range like A1:C10, or a sheet like Sheet2!B4.");
+    if (location.error === "sheet") return fail(t("goto.missingSheet"));
+    if (location.error) return fail(t("goto.example"));
     const limits = sheetLimits(location.sheetIndex);
     const { s, e } = location.range;
     if (s.r >= limits.rows || e.r >= limits.rows || s.c >= limits.cols || e.c >= limits.cols)
-      return fail("That cell is outside the rows and columns shown for this sheet.");
+      return fail(t("goto.outside"));
     if (location.sheetIndex !== state.activeIndex) activateSheet(location.sheetIndex);
     if (s.r === e.r && s.c === e.c) selectCell(s.r, s.c);
     else {
@@ -2064,15 +2154,13 @@
     const linkButton = $("cellLink");
     linkButton.classList.toggle("hidden", !link);
     linkButton.dataset.link = link;
-    linkButton.textContent = link.startsWith("#") ? "Go to link" : "Open link";
+    linkButton.textContent = link.startsWith("#") ? t("link.goto") : t("link.open");
     linkButton.title = (typeof cell?.l?.Tooltip === "string" && cell.l.Tooltip) || link;
     const note = noteInfo(address);
     const noteButton = $("cellNoteButton");
     noteButton.classList.toggle("hidden", note.parts.length === 0);
-    noteButton.textContent = note.threaded ? "Comment" : "Note";
-    noteButton.title = note.threaded
-      ? "Show the comment thread on this cell"
-      : "Show the note on this cell";
+    noteButton.textContent = note.threaded ? t("comment") : t("note");
+    noteButton.title = note.threaded ? t("comment.show") : t("note.show");
     const validation = window.CellStyles.validationMessage?.(
       state.validationsBySheet[state.activeIndex],
       state.selected.r,
@@ -2091,7 +2179,7 @@
     const rowCap = text ? MAX_TEXT_ROWS : MAX_ROWS;
     const truncated = state.actualRows > rowCap || state.actualCols > MAX_COLS || Boolean(text?.truncatedCols);
     notice.textContent = truncated
-      ? `This sheet continues past the view. Showing the first ${countLabel(rowCap, "row")} and ${countLabel(MAX_COLS, "column")}.`
+      ? t("limit", { rows: countLabel(rowCap, "row"), cols: countLabel(MAX_COLS, "column") })
       : "";
     notice.classList.toggle("hidden", !truncated);
   }
@@ -2099,8 +2187,8 @@
   function updateDimensionText() {
     const { rows, cols } = revealHidden() ? hiddenCounts() : concealedCounts();
     const parts = [];
-    if (rows) parts.push(countLabel(rows, "hidden row"));
-    if (cols) parts.push(countLabel(cols, "hidden column"));
+    if (rows) parts.push(countLabel(rows, "hiddenRow"));
+    if (cols) parts.push(countLabel(cols, "hiddenColumn"));
     const suffix = parts.length ? ` · ${parts.join(", ")}` : "";
     $("dimensionText").textContent =
       `${countLabel(state.actualRows, "row")} × ${countLabel(state.actualCols, "column")}${suffix}`;
@@ -2111,10 +2199,8 @@
     const { rows, cols } = hiddenCounts();
     const shown = revealHidden();
     button.classList.toggle("hidden", rows + cols === 0);
-    button.textContent = shown ? "Hide again" : "Show hidden";
-    button.title = shown
-      ? "Conceal rows and columns that are hidden in the file"
-      : "Show rows and columns hidden in the file. This does not change the file.";
+    button.textContent = shown ? t("hidden.hide") : t("hidden.show");
+    button.title = shown ? t("hidden.hideTitle") : t("hidden.showTitle");
     button.setAttribute("aria-pressed", String(shown));
   }
 
@@ -2160,10 +2246,8 @@
     }
     const rows = countLabel(count, "row");
     const summary = filterSummary();
-    const lead = summary ? `A filter is hiding ${rows}: ${summary}.` : `A filter is hiding ${rows}.`;
-    const tail = revealHidden()
-      ? " They are shown for this session and the file is unchanged."
-      : " Show hidden brings them back for this session and does not change the file.";
+    const lead = summary ? t("filter.leadNamed", { rows, summary }) : t("filter.lead", { rows });
+    const tail = revealHidden() ? t("filter.shown") : t("filter.hidden");
     notice.textContent = lead + tail;
   }
 
@@ -2173,33 +2257,32 @@
       const place = source.sheet
         ? `${formulaSheetName(source.sheet)}!${source.ref || ""}`.replace(/!$/, "")
         : (source.ref || "");
-      return place ? `from ${place}` : "";
+      return place ? t("pivot.from", { place }) : "";
     }
-    if (source.kind === "name" && source.name) return `from ${source.name}`;
-    if (source.kind === "external") return "from an external source";
-    if (source.kind === "consolidation") return "from multiple ranges";
-    if (source.kind === "scenario") return "from scenarios";
+    if (source.kind === "name" && source.name) return t("pivot.from", { place: source.name });
+    if (source.kind === "external") return t("pivot.external");
+    if (source.kind === "consolidation") return t("pivot.ranges");
+    if (source.kind === "scenario") return t("pivot.scenarios");
     return "";
   }
 
   function pivotClause(pivot, list) {
     const from = pivotSourcePhrase(pivot.source);
-    const tail = from ? ` ${from}` : "";
+    let core;
     if (list) {
-      const title = pivot.name || "Pivot table";
-      return `${title}${pivot.ref ? ` at ${pivot.ref}` : ""}${tail}`;
-    }
-    if (pivot.name && pivot.ref) return `a pivot table, ${pivot.name}, at ${pivot.ref}${tail}`;
-    if (pivot.name && from) return `a pivot table, ${pivot.name}, ${from}`;
-    if (pivot.name) return `a pivot table, ${pivot.name}`;
-    if (pivot.ref) return `a pivot table at ${pivot.ref}${tail}`;
-    return `a pivot table${tail}`;
+      core = pivot.name || t("pivot.title");
+      if (pivot.ref) core = `${core} (${pivot.ref})`;
+    } else if (pivot.name && pivot.ref) core = t("pivot.both", { name: pivot.name, ref: pivot.ref });
+    else if (pivot.name) core = t("pivot.named", { name: pivot.name });
+    else if (pivot.ref) core = t("pivot.place", { ref: pivot.ref });
+    else core = t("pivot.plain");
+    return from ? `${core} ${from}` : core;
   }
 
   function joinAnd(items) {
     if (items.length <= 1) return items[0] || "";
-    if (items.length === 2) return `${items[0]}, and ${items[1]}`;
-    return `${items.slice(0, -1).join(", ")}, and ${items.at(-1)}`;
+    if (items.length === 2) return t("join.pair", { a: items[0], b: items[1] });
+    return t("join.more", { list: items.slice(0, -1).join(", "), last: items.at(-1) });
   }
 
   function updatePivotNotice() {
@@ -2212,11 +2295,12 @@
       return;
     }
     const lead = pivots.length === 1
-      ? `This sheet has ${pivotClause(pivots[0], false)}.`
-      : `This sheet has ${countLabel(pivots.length, "pivot table")}: ${joinAnd(pivots.map((pivot) => pivotClause(pivot, true)))}.`;
-    const tail = pivots.length === 1
-      ? " The grid shows its saved values and does not rebuild the pivot."
-      : " The grid shows their saved values and does not rebuild the pivots.";
+      ? t("pivot.one", { item: pivotClause(pivots[0], false) })
+      : t("pivot.many", {
+        count: countLabel(pivots.length, "pivot"),
+        items: joinAnd(pivots.map((pivot) => pivotClause(pivot, true))),
+      });
+    const tail = pivots.length === 1 ? t("pivot.saved.one") : t("pivot.saved.many");
     notice.textContent = lead + tail;
   }
 
@@ -2238,9 +2322,7 @@
   function updateFormulaButton() {
     const button = $("formulaButton");
     const shown = showFormulas();
-    button.title = shown
-      ? "Show saved values (Ctrl+`)"
-      : "Show formulas instead of saved values. This does not change the file. (Ctrl+`)";
+    button.title = shown ? t("formulas.hide") : t("formulas.show");
     button.setAttribute("aria-pressed", String(shown));
   }
 
@@ -2250,25 +2332,66 @@
     state.showFormulasBySheet[state.activeIndex] = next;
     state.rowRenderKey++;
     updateFormulaButton();
+    rebuildStats();
     if (state.viewQuery) {
       applyViewFilter();
       applyHiddenBases();
       applyFreezeLayout(state.freeze);
     }
+    updateSelectionStats();
     if (state.query) runSearch();
     else renderRows();
     if (next && !state.cellKeys.some((key) => formulaText(state.sheet[key])))
-      showToast("This sheet has no stored formulas.");
+      showToast(t("formulas.none"));
+    elements.gridViewport.focus({ preventScroll: true });
+  }
+
+  function updateCalcButton() {
+    const button = $("calcButton");
+    if (!button) return;
+    const on = state.calculate;
+    button.textContent = on ? t("calc.saved") : t("calc");
+    button.title = on ? t("calc.hide") : t("calc.show");
+    button.setAttribute("aria-pressed", String(on));
+  }
+
+  function toggleCalculate() {
+    if (!state.workbook) return;
+    if (!state.calculate) {
+      if (!activeSheetHasFormulas()) {
+        showToast(t("calc.none"));
+        return;
+      }
+      state.calculate = true;
+      ensureCalc();
+      warmActiveFormulas();
+      if (state.calc && state.calc.fallbackCount() > 0) showToast(t("calc.partial"));
+    } else {
+      state.calculate = false;
+    }
+    clearSearchIndex();
+    state.rowRenderKey++;
+    updateCalcButton();
+    rebuildStats();
+    if (state.viewQuery) {
+      applyViewFilter();
+      applyHiddenBases();
+      applyFreezeLayout(state.freeze);
+    }
+    updateSelectionStats();
+    if (state.query) runSearch();
+    else {
+      renderRows();
+      updateSelectionBar();
+    }
     elements.gridViewport.focus({ preventScroll: true });
   }
 
   function updateFreezeButton() {
     const button = $("freezeButton");
     const frozen = state.freeze.rows > 0 || state.freeze.cols > 0;
-    button.textContent = frozen ? "Unfreeze" : "Freeze";
-    button.title = frozen
-      ? "Unfreeze panes"
-      : "Freeze rows above and columns to the left of the selected cell";
+    button.textContent = frozen ? t("unfreeze") : t("freeze");
+    button.title = frozen ? t("unfreeze.title") : t("freeze.title");
     button.setAttribute("aria-pressed", String(frozen));
   }
 
@@ -2278,7 +2401,7 @@
       state.freezeBySheet[state.activeIndex] = null;
       applyFreezeLayout(null);
     } else if (state.selected.r === 0 && state.selected.c === 0) {
-      showToast("Select a cell below or to the right of the rows and columns to freeze.");
+      showToast(t("freeze.need"));
       return;
     } else {
       const pane = {
@@ -2452,7 +2575,7 @@
       for (const address of state.cellKeys) {
         const coordinate = XLSX.utils.decode_cell(address);
         if (coordinate.c !== c || coordinate.r >= state.rowCount) continue;
-        measure(displayText(state.sheet[address]));
+        measure(displayText(state.sheet[address], activeSheetName(), coordinate.r, coordinate.c));
       }
     }
     applyColumnWidth(c, width);
@@ -2501,7 +2624,7 @@
     document.body.append(probe);
     let height = state.rowHeight;
     for (let c = 0; c < state.colCount; c++) {
-      const value = displayText(cellByPosition(r, c));
+      const value = displayText(cellByPosition(r, c), activeSheetName(), r, c);
       if (!value) continue;
       probe.style.width = `${state.baseColumnWidths[c] || state.columnWidths[c]}px`;
       probe.textContent = value;
@@ -2566,7 +2689,7 @@
       await flush();
       if (invoke) {
         await invoke("finish_text_export");
-        showToast("Exported the displayed values.");
+        showToast(t("export.done"));
         return;
       }
       const url = URL.createObjectURL(new Blob(chunks, { type: "text/csv;charset=utf-8" }));
@@ -2577,7 +2700,7 @@
       link.click();
       link.remove();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
-      showToast("Exported the displayed values.");
+      showToast(t("export.done"));
     } catch (error) {
       console.error("Export failed:", error);
       if (invoke && started) {
@@ -2587,7 +2710,7 @@
           // The partial file is removed on the next export.
         }
       }
-      showToast("Could not export this sheet.", true);
+      showToast(t("export.fail"), true);
     }
   }
 
@@ -2602,13 +2725,13 @@
       hiddenCol: (c) => !revealHidden() && state.colConcealed[c],
     });
     if (!plan.pages.length) {
-      showToast("Nothing visible to print.", true);
+      showToast(t("print.none"), true);
       return;
     }
     const root = document.createElement("div");
     root.className = "print-root";
     const heading = document.createElement("h1");
-    heading.textContent = `${state.file?.name || "Sheet"} — ${state.workbook.SheetNames[state.activeIndex]}`;
+    heading.textContent = `${state.file?.name || t("sheet.label")} — ${state.workbook.SheetNames[state.activeIndex]}`;
     root.append(heading);
     for (const page of plan.pages) {
       const section = document.createElement("section");
@@ -2639,7 +2762,7 @@
     }
     if (plan.truncated) {
       const note = document.createElement("p");
-      note.textContent = "Printing the first 40 pages of the used range.";
+      note.textContent = t("print.cap");
       root.append(note);
     }
     document.body.append(root);
@@ -2655,19 +2778,19 @@
       (bounds.lastCol - bounds.firstCol + 1);
     if (cellCount > MAX_COPY_CELLS) {
       event.preventDefault();
-      showToast("Copy up to 500,000 cells at once to keep the app responsive.", true);
+      showToast(t("copy.cap"), true);
       return;
     }
     const rows = [];
     for (let r = bounds.firstRow; r <= bounds.lastRow; r++) {
       const values = [];
       for (let c = bounds.firstCol; c <= bounds.lastCol; c++)
-        values.push(displayText(cellByPosition(r, c)));
+        values.push(displayText(cellByPosition(r, c), activeSheetName(), r, c));
       rows.push(values);
     }
     event.clipboardData.setData("text/plain", rowsToTsv(rows));
     event.preventDefault();
-    showToast(`Copied ${countLabel(cellCount, "cell")}.`, false, 2000);
+    showToast(t("copy.done", { n: countLabel(cellCount, "cell") }), false, 2000);
   }
 
   function viewportPoint(clientX, clientY) {
@@ -2769,20 +2892,22 @@
     const truncated = state.searchTruncated;
     const entry = state.matches[state.matchIndex];
     if (!entry) {
+      const locale = window.SheetviewI18n.locale();
       count.textContent = truncated
-        ? `${listed.toLocaleString("en-US")}+`
-        : countLabel(listed, "match", "matches");
-      count.title = truncated ? "More matches are not listed." : "";
+        ? `${listed.toLocaleString(locale)}+`
+        : countLabel(listed, "match");
+      count.title = truncated ? t("search.more") : "";
       return;
     }
     const location = matchLocation(entry);
+    const locale = window.SheetviewI18n.locale();
     const position = truncated
-      ? `${(state.matchIndex + 1).toLocaleString("en-US")}/${listed.toLocaleString("en-US")}+`
+      ? `${(state.matchIndex + 1).toLocaleString(locale)}/${listed.toLocaleString(locale)}+`
       : `${state.matchIndex + 1}/${listed}`;
     count.textContent = state.workbook.SheetNames.length > 1
       ? `${position} ${location}`
       : position;
-    count.title = truncated ? "More matches are not listed." : location;
+    count.title = truncated ? t("search.more") : location;
   }
 
   function indexedText(entry, sheetIndex) {
@@ -2912,7 +3037,7 @@
         return;
       } catch (error) {
         console.error("Could not reopen a recent file:", error);
-        showToast("Choose that file again.", true);
+        showToast(t("file.recentFail"), true);
       }
     }
     openPicker();
@@ -2930,7 +3055,7 @@
         await openFile(file);
       } catch (error) {
         console.error("Failed to open file:", error);
-        showToast("The file could not be opened.", true);
+        showToast(t("file.fail"), true);
       }
       return;
     }
@@ -3246,7 +3371,13 @@
   $("exportButton").addEventListener("click", exportSheet);
   $("printButton").addEventListener("click", printView);
   $("freezeButton").addEventListener("click", toggleFreeze);
+  $("calcButton").addEventListener("click", toggleCalculate);
   $("formulaButton").addEventListener("click", toggleShowFormulas);
+  $("languageButton").addEventListener("click", () => {
+    const next = window.SheetviewI18n.language() === "ko" ? "en" : "ko";
+    window.SheetviewI18n.setLanguage(next);
+    refreshChrome();
+  });
   $("hiddenButton").addEventListener("click", toggleRevealHidden);
   $("gotoButton").addEventListener("click", openGoto);
   $("gotoCancel").addEventListener("click", () => $("gotoDialog").close());
@@ -3303,7 +3434,7 @@
       await openFile(file);
     } catch (error) {
       console.error("Failed to open the file passed to the app:", error);
-      showToast("Could not open the linked file. Check that it still exists.", true, 7000);
+      showToast(t("file.linkedFail"), true, 7000);
     }
   }
 
@@ -3313,30 +3444,24 @@
     if (!invoke || updateBusy) return;
     updateBusy = true;
     elements.updateCheck.disabled = true;
-    elements.updateCheck.textContent = "Checking for updates…";
+    elements.updateCheck.textContent = t("update.checking");
     try {
       const version = await invoke("prepare_update");
       if (version) {
-        elements.updateMessage.textContent =
-          `Version ${version} has been downloaded and verified.`;
+        elements.updateMessage.textContent = t("update.downloaded", { version });
         elements.updateInstall.classList.remove("hidden");
         elements.updateBanner.classList.remove("hidden");
       } else {
         elements.updateBanner.classList.add("hidden");
-        if (manual) showToast("You're up to date.");
+        if (manual) showToast(t("update.current"));
       }
     } catch (error) {
       console.error("Update check or download failed:", error);
-      if (manual)
-        showToast(
-          "Could not check for or download updates. Check your internet connection.",
-          true,
-          7000,
-        );
+      if (manual) showToast(t("update.downloadFail"), true, 7000);
     } finally {
       updateBusy = false;
       elements.updateCheck.disabled = false;
-      elements.updateCheck.textContent = "Check for updates";
+      elements.updateCheck.textContent = t("update.check");
     }
   }
 
@@ -3346,18 +3471,41 @@
     updateBusy = true;
     elements.updateCheck.disabled = true;
     elements.updateInstall.disabled = true;
-    elements.updateMessage.textContent = "Installing the update and restarting the app…";
+    elements.updateMessage.textContent = t("update.installing");
     try {
       await invoke("install_update");
     } catch (error) {
       console.error("Update installation failed:", error);
-      elements.updateMessage.textContent =
-        "The update could not be installed. You can try again.";
-      showToast("Could not install the update.", true, 7000);
+      elements.updateMessage.textContent = t("update.installRetry");
+      showToast(t("update.installFail"), true, 7000);
       updateBusy = false;
       elements.updateCheck.disabled = false;
       elements.updateInstall.disabled = false;
     }
+  }
+
+  function refreshChrome() {
+    window.SheetviewI18n.apply(document);
+    if (updateBusy) elements.updateCheck.textContent = t("update.checking");
+    else elements.updateCheck.textContent = t("update.check");
+    updateFreezeButton();
+    updateFormulaButton();
+    updateCalcButton();
+    updateHiddenButton();
+    updateOutlineControls();
+    renderRecentFiles();
+    updateFileMeta();
+    if (!state.sheet) return;
+    updateFilterNotice();
+    updatePivotNotice();
+    updateLimitNotice();
+    updateDimensionText();
+    updateSelectionBar();
+    renderSheetObjects();
+    renderTabs();
+    state.rowRenderKey++;
+    renderGridStructure();
+    renderRows();
   }
 
   if (window.__TAURI__?.core?.invoke) {
@@ -3383,6 +3531,6 @@
       rememberView();
     }, 160);
   });
-  renderRecentFiles();
+  refreshChrome();
   openStartupFile();
 })();

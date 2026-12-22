@@ -24,6 +24,9 @@
     <script defer src="./grid-metrics.js"></script>
     <script defer src="./print-pages.js"></script>
     <script defer src="./session-store.js"></script>
+    <script defer src="./vendor/formula-parser.min.js"></script>
+    <script defer src="./formula-calc.js"></script>
+    <script defer src="./i18n.js"></script>
     <script defer src="./cell-objects.js"></script>
     <script defer src="./cell-styles.js"></script>
     <script defer src="./app.js"></script>
@@ -38,18 +41,28 @@
           <span>Sheetview</span>
         </div>
         <span class="topbar-divider"></span>
-        <span class="topbar-caption">Spreadsheet Viewer</span>
+        <span class="topbar-caption" data-i18n="caption">Spreadsheet Viewer</span>
         <span class="topbar-spacer"></span>
         <button
           class="button top-update hidden"
           id="updateCheckButton"
           type="button"
+          data-i18n="update.check"
         >
           Check for updates
         </button>
         <span class="privacy-note"
-          ><span class="privacy-dot"></span> Files stay on your device</span
+          ><span class="privacy-dot"></span> <span data-i18n="privacy">Files stay on your device</span></span
         >
+        <button
+          class="button button-quiet language-button"
+          id="languageButton"
+          type="button"
+          data-i18n="language.switch"
+          data-i18n-title="language.switchTitle"
+        >
+          English
+        </button>
         <button
           class="button button-primary top-open"
           id="openButton"
@@ -60,7 +73,7 @@
               d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"
             />
           </svg>
-          Open file
+          <span data-i18n="open">Open file</span>
         </button>
       </header>
 
@@ -76,14 +89,14 @@
           id="updateInstallButton"
           type="button"
         >
-          Install update
+          <span data-i18n="update.install">Install update</span>
         </button>
         <button
           class="button update-dismiss"
           id="updateDismissButton"
           type="button"
         >
-          Later
+          <span data-i18n="update.later">Later</span>
         </button>
       </div>
 
@@ -97,9 +110,9 @@
           <div class="empty-layout">
             <div class="empty-copy">
               <h1 id="emptyTitle">
-                Open a file.<br /><em>Explore its sheets.</em>
+                <span data-i18n="empty.title">Open a file.</span><br /><em data-i18n="empty.em">Explore its sheets.</em>
               </h1>
-              <p>
+              <p data-i18n="empty.body">
                 Preview CSV, Excel, and HanCell spreadsheets. Select a file or
                 drag it onto this window.
               </p>
@@ -113,18 +126,18 @@
                     d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"
                   />
                 </svg>
-                Choose a file
+                <span data-i18n="choose">Choose a file</span>
               </button>
               <div class="format-list">
                 <span>CSV</span><span>XLSX</span><span>XLS</span
                 ><span>CELL</span>
               </div>
-              <p class="format-footnote">
+              <p class="format-footnote" data-i18n="hancell.note">
                 Explore cell values, fills, embedded images, and drawing text in
                 HanCell files. Formatting and placement are simplified.
               </p>
               <div class="recent-files hidden" id="recentFiles">
-                <h2>Recent files</h2>
+                <h2 data-i18n="recent">Recent files</h2>
                 <div id="recentList"></div>
               </div>
             </div>
@@ -133,6 +146,7 @@
               id="dropCard"
               tabindex="0"
               role="button"
+              data-i18n-aria="drop.aria"
               aria-label="Drop a file here or click to choose one"
             >
               <div class="drop-illustration" aria-hidden="true">
@@ -145,17 +159,17 @@
                 </div>
                 <span class="preview-badge">.xlsx</span>
               </div>
-              <strong>Drop a file here</strong>
-              <span>or click to choose one</span>
+              <strong data-i18n="drop.title">Drop a file here</strong>
+              <span data-i18n="drop.or">or click to choose one</span>
             </div>
           </div>
           <div class="empty-bottom">
-            <span>Read only</span><span>Works offline</span
-            ><span>Processed locally</span>
+            <span data-i18n="mark.readonly">Read only</span><span data-i18n="mark.offline">Works offline</span
+            ><span data-i18n="mark.local">Processed locally</span>
           </div>
         </section>
 
-        <section class="viewer hidden" id="viewer" aria-label="Sheet viewer">
+        <section class="viewer hidden" id="viewer" data-i18n-aria="viewer" aria-label="Sheet viewer">
           <div class="document-bar">
             <div class="file-icon" aria-hidden="true">X</div>
             <div class="document-identity">
@@ -164,24 +178,24 @@
             </div>
             <div class="document-actions">
               <button class="button button-quiet" id="exportButton" type="button">
-                Export CSV
+                <span data-i18n="export">Export CSV</span>
               </button>
               <button class="button button-quiet" id="printButton" type="button">
-                Print view
+                <span data-i18n="print">Print view</span>
               </button>
               <button
                 class="button button-quiet"
                 id="newFileButton"
                 type="button"
               >
-                Open another file
+                <span data-i18n="another">Open another file</span>
               </button>
             </div>
           </div>
 
           <div class="viewer-toolbar">
             <div class="sheet-heading">
-              <span class="toolbar-label">Sheet</span
+              <span class="toolbar-label" data-i18n="sheet.label">Sheet</span>
               ><strong id="sheetName"></strong>
             </div>
             <span class="toolbar-divider"></span>
@@ -191,15 +205,18 @@
               class="button button-quiet goto-button"
               id="gotoButton"
               type="button"
+              data-i18n-title="goto.title"
               title="Go to a cell, range, or sheet (Ctrl+G)"
             >
-              Go to
+              <span data-i18n="goto">Go to</span>
             </button>
-            <div class="zoom-control" role="group" aria-label="Zoom">
+            <div class="zoom-control" role="group" data-i18n-aria="zoom" aria-label="Zoom">
               <button
                 class="icon-button"
                 id="zoomOut"
                 type="button"
+                data-i18n-title="zoom.out"
+                data-i18n-aria="zoom.out"
                 title="Zoom out"
                 aria-label="Zoom out"
               >
@@ -209,6 +226,7 @@
                 class="zoom-level"
                 id="zoomLevel"
                 type="button"
+                data-i18n-title="zoom.reset"
                 title="Reset zoom to 100%"
               >
                 100%
@@ -217,6 +235,8 @@
                 class="icon-button"
                 id="zoomIn"
                 type="button"
+                data-i18n-title="zoom.in"
+                data-i18n-aria="zoom.in"
                 title="Zoom in"
                 aria-label="Zoom in"
               >
@@ -227,6 +247,7 @@
               class="outline-levels hidden"
               id="outlineLevels"
               role="group"
+              data-i18n-aria="outline"
               aria-label="Outline levels"
             ></div>
             <button
@@ -234,24 +255,39 @@
               id="hiddenButton"
               type="button"
               aria-pressed="false"
+              data-i18n-title="hidden.showTitle"
               title="Show rows and columns hidden in the file. This does not change the file."
             >
-              Show hidden
+              <span data-i18n="hidden.show">Show hidden</span>
             </button>
             <button
               class="button button-quiet freeze-button"
               id="freezeButton"
               type="button"
               aria-pressed="false"
+              data-i18n-title="freeze.title"
               title="Freeze rows above and columns to the left of the selected cell"
             >
-              Freeze
+              <span data-i18n="freeze">Freeze</span>
+            </button>
+            <button
+              class="button button-quiet calc-button"
+              id="calcButton"
+              type="button"
+              aria-pressed="false"
+              data-i18n-title="calc.show"
+              title="Calculate stored formulas for this session. The file is not changed."
+            >
+              <span data-i18n="calc">Calculate</span>
             </button>
             <input
               id="viewFilter"
               class="view-filter"
               type="search"
               autocomplete="off"
+              data-i18n-placeholder="filter.placeholder"
+              data-i18n-aria="filter.aria"
+              data-i18n-title="filter.title"
               placeholder="Filter rows"
               aria-label="Filter rows in this view"
               title="Hide rows that do not contain this text. The file is not changed."
@@ -261,9 +297,10 @@
               id="formulaButton"
               type="button"
               aria-pressed="false"
+              data-i18n-title="formulas.show"
               title="Show formulas instead of saved values. This does not change the file. (Ctrl+`)"
             >
-              Formulas
+              <span data-i18n="formulas">Formulas</span>
             </button>
             <div class="search-tools">
               <div class="search-box">
@@ -275,6 +312,8 @@
                   id="searchInput"
                   type="search"
                   autocomplete="off"
+                  data-i18n-placeholder="search.placeholder"
+                  data-i18n-aria="search.aria"
                   placeholder="Find in workbook"
                   aria-label="Find in workbook"
                 />
@@ -286,21 +325,25 @@
                 type="button"
                 aria-expanded="false"
                 aria-controls="searchOptions"
+                data-i18n-title="search.options"
+                data-i18n-aria="search.options"
                 title="Find options"
                 aria-label="Find options"
               >
                 ···
               </button>
               <div class="search-options hidden" id="searchOptions">
-                <label><input id="searchMatchCase" type="checkbox" /> Match case</label>
-                <label><input id="searchWholeCell" type="checkbox" /> Whole cell</label>
-                <label><input id="searchThisSheet" type="checkbox" /> This sheet</label>
+                <label><input id="searchMatchCase" type="checkbox" /> <span data-i18n="search.match">Match case</span></label>
+                <label><input id="searchWholeCell" type="checkbox" /> <span data-i18n="search.whole">Whole cell</span></label>
+                <label><input id="searchThisSheet" type="checkbox" /> <span data-i18n="search.sheet">This sheet</span></label>
               </div>
             </div>
             <button
               class="icon-button"
               id="searchPrev"
               type="button"
+              data-i18n-aria="search.prev"
+              data-i18n-title="search.prevTitle"
               aria-label="Previous search result"
               title="Previous result"
             >
@@ -310,6 +353,8 @@
               class="icon-button"
               id="searchNext"
               type="button"
+              data-i18n-aria="search.next"
+              data-i18n-title="search.nextTitle"
               aria-label="Next search result"
               title="Next result"
             >
@@ -327,15 +372,16 @@
               id="cellLink"
               type="button"
             >
-              Open link
+              <span data-i18n="link.open">Open link</span>
             </button>
             <button
               class="formula-action hidden"
               id="cellNoteButton"
               type="button"
+              data-i18n-title="note.show"
               title="Show the note on this cell"
             >
-              Note
+              <span data-i18n="note">Note</span>
             </button>
           </div>
 
@@ -352,6 +398,7 @@
             class="grid-viewport"
             id="gridViewport"
             tabindex="0"
+            data-i18n-aria="grid"
             aria-label="Spreadsheet grid. Click or drag column and row headings to select their data, or press Control A to select all data. Drag to select cells, use Shift and arrow keys to extend a selection, and press Control C to copy. Press Control G to go to a cell. Use the zoom controls or Control and the mouse wheel to zoom. Drag a heading divider to resize it or double-click to fit contents. Frozen panes stay visible while scrolling. Control-click a link to open it."
           >
             <div class="grid-inner" id="gridInner"></div>
@@ -362,6 +409,7 @@
               class="sheet-tabs"
               id="sheetTabs"
               role="tablist"
+              data-i18n-aria="tabs"
               aria-label="Choose a sheet"
             ></div>
             <div class="footer-meta">
@@ -373,7 +421,7 @@
       </main>
 
       <div class="drag-overlay hidden" id="dragOverlay" aria-hidden="true">
-        <div>Drop to open</div>
+        <div data-i18n="drop.overlay">Drop to open</div>
       </div>
       <div
         class="toast hidden"
@@ -383,8 +431,8 @@
       ></div>
       <dialog class="goto-dialog" id="gotoDialog" aria-labelledby="gotoTitle">
         <form id="gotoForm">
-          <h2 id="gotoTitle">Go to</h2>
-          <label for="gotoInput">Cell, range, sheet, or name</label>
+          <h2 id="gotoTitle" data-i18n="goto.heading">Go to</h2>
+          <label for="gotoInput" data-i18n="goto.label">Cell, range, sheet, or name</label>
           <input
             id="gotoInput"
             type="text"
@@ -395,9 +443,9 @@
           <p class="goto-error" id="gotoError"></p>
           <div class="dialog-actions">
             <button class="button button-quiet" id="gotoCancel" type="button">
-              Cancel
+              <span data-i18n="goto.cancel">Cancel</span>
             </button>
-            <button class="button button-primary" type="submit">Go</button>
+            <button class="button button-primary" type="submit"><span data-i18n="goto.go">Go</span></button>
           </div>
         </form>
       </dialog>

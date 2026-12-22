@@ -456,14 +456,17 @@ input:focus-visible,
 }
 .freeze-button,
 .hidden-button,
-.formula-button {
+.formula-button,
+.calc-button,
+.language-button {
   min-height: 34px;
   padding: 0 12px;
   font-size: 13px;
 }
 .freeze-button[aria-pressed="true"],
 .hidden-button[aria-pressed="true"],
-.formula-button[aria-pressed="true"] {
+.formula-button[aria-pressed="true"],
+.calc-button[aria-pressed="true"] {
   background: #e7f7f3;
   border-color: #8bd6c9;
   color: #0d7564;

@@ -1,0 +1,11 @@
+/* The texts below the start screen. Only in the web version. */
+.guide { display: grid; gap: 10px; max-width: 760px; padding: 40px 0 24px; font-size: 15px; line-height: 1.7; }
+.guide p { margin: 0; }
+.guide h2 { margin: 14px 0 0; font-size: 17px; }
+.guide ul { margin: 0; padding-left: 20px; }
+.guide li + li { margin-top: 4px; }
+.guide nav { display: flex; flex-wrap: wrap; gap: 6px 18px; }
+.guide a { color: #0f766e; }
+.guide a:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+@media (display-mode: standalone) { .guide { display: none; } }
+.empty-state .format-title { font-size: clamp(32px, 4.4vw, 54px); line-height: 1.2; }

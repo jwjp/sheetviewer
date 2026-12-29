@@ -132,6 +132,8 @@ Tauri 업데이트 서명은 Windows 코드 서명과 별개입니다. 업데이
 
 정적 HTML/CSS/JavaScript 화면과 Tauri 2 데스크톱 셸로 구성됩니다. 화면은 `docs/index.html`, 스타일은 `docs/style.css`, 파일 처리와 표 렌더링은 `docs/app.js`에 있습니다. 주소, 복사, 그룹, 필터, 피벗의 공통 계산은 `docs/sheet-logic.js`에 있습니다. 수식은 `docs/formula-parser.js`가 읽고 `docs/formula-calc.js`가 계산하며, 함수는 `docs/formula-functions.js`에 있습니다. 암호 해제는 `unlock/`에 있고, 고친 뒤 `npm run vendor`로 `docs/vendor/unlock.js`를 다시 만듭니다. Windows 앱 설정은 `src-tauri/tauri.conf.json`에 있습니다. 화면 변경 후 웹과 설치 앱을 모두 확인하세요.
 
+웹 버전에는 형식별 영문·국문 페이지, 사이트맵, 오프라인 사용이 더해집니다. 문구는 `site/pages.mjs`에 있고, `npm run site`가 `docs/`와 `site/`로 `dist/`를 만듭니다. `main`에 푸시하면 테스트를 거쳐 배포합니다.
+
 코드 주석과 기본 문서는 영어로 작성하고, 한국어 번역은 해당 `.ko.md` 파일에 유지합니다.
 
 변경을 보내기 전에 `npm test`를 실행하세요. 테스트는 작은 스프레드시트 패키지를 만들어 서식, 수식 조건부 서식, 그림, 필터, 틀 고정, 데이터 유효성, 시트 숨김을 확인합니다. 주소, 복사, 그룹, 필터, 피벗의 공통 계산과 검색 색인, 인쇄 페이지, 행 필터, XLS·XLSB·ODS 힌트도 함께 확인합니다. `npm run test:browser`는 100만 행 파일을 포함해 Chromium에서 화면을 직접 조작합니다. 처음 한 번 `npx playwright install chromium`이 필요합니다. 한셀 폴더를 일괄 검사하려면 `node scripts/audit-cell.mjs "한셀 파일 폴더"`를 실행하세요. 이 명령은 셀 값은 출력하지 않고 문서·시트·수식 수와 열기 오류만 보고합니다.

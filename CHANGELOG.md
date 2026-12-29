@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- Web version: use the viewer without a connection after the first visit, install it like an app, and find a page for each format in English and Korean. The first page follows the language of the browser.
+
 ## 0.1.33 — A new formula engine and files with a password
 
 - Replace the formula engine. In 0.1.32 and earlier, Calculate could show wrong results: an empty cell was not equal to `""`, `"a"="A"` was `FALSE`, `SUMPRODUCT((A1:A3>1)*A1:A3)` gave 0, defined names gave `#NAME?`, a missing sheet counted as 0, `EDATE` ran past the end of a month, and `ROUND(1.005,2)` gave 1. If you relied on calculated values, open the file again with this version. The saved values were never affected.

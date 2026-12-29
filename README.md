@@ -29,7 +29,7 @@ We audited 95 valid `.cell` documents in a HanCell 2016 folder. Every document's
 - Click or drag across column and row headers to select their data, or press Ctrl+A to select the sheet's data range
 - Drag across cells or use Shift+click / Shift+arrow keys to select a range; press Ctrl+C to copy displayed values as a table into Excel or another spreadsheet
 - View embedded images and drawing text for HanCell, XLSX, and XLSM documents, both in a list and approximately on the grid. Drawing text keeps a stored size, bold, and color. A chart shows its saved preview image when the file has one, and otherwise draws a bar, line, or pie chart from cached values, including cached axis titles
-- Show XLSX/XLSM cell formatting: number formats, rich text, fonts, colors, patterned and gradient fills, borders, alignment, merged cells, row/column sizes, common conditional formatting, and formula rules the viewer can read; show solid fills in HanCell files
+- Show XLSX/XLSM cell formatting: number formats, rich text, fonts, colors, patterned and gradient fills, borders, alignment, merged cells, row/column sizes, common conditional formatting, and formula rules the viewer can read; show fonts, colors, fills, borders, and alignment in XLS and ODS files, and solid fills in HanCell files
 - Search every sheet and move between matches, opening a result on another sheet. Match case, whole cell, or the current sheet only
 - Export the displayed values of the current sheet as CSV, or print the used range in pages
 - Filter rows in this view without changing the file
@@ -78,7 +78,7 @@ We audited 95 valid `.cell` documents in a HanCell 2016 folder. Every document's
 
 - Charts use the saved preview image, or a flat bar, line, or pie drawing of the cached values. Other charts are a labeled box.
 - Formula rules in conditional formatting are applied when they are comparisons, `AND`, `OR`, `NOT`, `ISBLANK`, `LEN`, `EXACT`, or arithmetic. Pattern fills and icon sets are approximations.
-- Formatting in XLS, XLSB, ODS, and HanCell files depends on what the bundled parser exposes.
+- XLS (Excel 97 and later) and ODS files show fonts, colors, fills, borders, alignment, and sizes, but not pictures, charts, or conditional formatting. Formatting in XLSB and HanCell files depends on what the bundled parser exposes.
 - Only http, https, and mailto links open. Macros never run. Files that need a password open with it, except HanCell files and files with rights management. The password stays in memory only.
 
 **CSV files**

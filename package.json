@@ -7,13 +7,18 @@
     "tauri": "tauri",
     "test": "node --test \"test/*.test.mjs\"",
     "test:browser": "playwright test",
+    "vendor": "node scripts/build-unlock.mjs",
     "desktop:dev": "tauri dev",
     "desktop:build": "tauri build --config src-tauri/tauri.local.conf.json",
     "desktop:build:release": "tauri build"
   },
   "devDependencies": {
+    "@noble/ciphers": "2.5.0",
+    "@noble/hashes": "2.5.1",
     "@playwright/test": "^1.66.1",
     "@tauri-apps/cli": "2.13.1",
-    "@xmldom/xmldom": "^0.9.12"
+    "@xmldom/xmldom": "^0.9.12",
+    "esbuild": "0.28.2",
+    "jszip": "3.10.2"
   }
 }

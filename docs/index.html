@@ -490,6 +490,20 @@
           </div>
         </form>
       </dialog>
+      <dialog class="goto-dialog" id="passwordDialog" aria-labelledby="passwordTitle">
+        <form id="passwordForm">
+          <h2 id="passwordTitle" data-i18n="password.heading">Password needed</h2>
+          <label for="passwordInput" id="passwordLabel"></label>
+          <input id="passwordInput" type="password" autocomplete="off" spellcheck="false" />
+          <p class="goto-error" id="passwordError" role="alert"></p>
+          <div class="dialog-actions">
+            <button class="button button-quiet" id="passwordCancel" type="button">
+              <span data-i18n="goto.cancel">Cancel</span>
+            </button>
+            <button class="button button-primary" id="passwordOpen" type="submit"><span data-i18n="password.open">Open</span></button>
+          </div>
+        </form>
+      </dialog>
       <div class="cell-note hidden" id="cellNote" role="tooltip"></div>
       <input
         type="file"

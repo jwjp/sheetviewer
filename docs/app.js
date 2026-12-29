@@ -23,6 +23,7 @@
   const ROW_LABEL_WIDTH = 62;
   // The pages of the web version lie in folders below the scripts.
   const BASE = document.documentElement.dataset.site || "./";
+  const MAX_SPILL = 2000;
   const MAX_ROWS = 100000;
   const MAX_TEXT_ROWS = 1000000;
   const MAX_COLS = 1024;
@@ -817,7 +818,11 @@
       worker.onmessage = (event) => {
         if (event.data?.fallback) parseHere();
         else if (event.data?.error) finish(reject, new Error(event.data.error));
-        else if (event.data?.workbook) finish(resolve, event.data.workbook);
+        else if (event.data?.workbook) {
+          const { workbook } = event.data;
+          if (kind === "ods") void window.BinarySheet.prepare(workbook, input, kind).then(() => finish(resolve, workbook));
+          else finish(resolve, workbook);
+        }
         else parseHere();
       };
       worker.onerror = (event) => {
@@ -1162,7 +1167,7 @@
       }
     }
     let cellStyles = null;
-    if (["xlsx", "xlsm", "cell"].includes(ext)) {
+    if (["xlsx", "xlsm", "cell", "xls", "ods"].includes(ext)) {
       try {
         cellStyles = await readFormatting(workbook);
       } catch (error) {
@@ -1774,6 +1779,26 @@
     return element;
   }
 
+  // Long text goes on over the empty cells to its right, as in Excel.
+  function letTextSpill(element, r, c, covered) {
+    const { textAlign, whiteSpace } = element.style;
+    if (["is-number", "shows-formula", "shrink-fit"].some((name) => element.classList.contains(name)) ||
+        !["", "left"].includes(textAlign) || whiteSpace === "pre-wrap" || covered.has(`${r}:${c}`)) return;
+    const content = element.querySelector(".cell-content");
+    if (!content.textContent || content.style.transform || content.textContent.includes("\n")) return;
+    // Frozen columns stay in place, so the text must not cross their edge.
+    const freezeEnd = state.freeze.colStart + state.freeze.cols;
+    const last = c < freezeEnd ? freezeEnd : state.colCount;
+    let room = 0;
+    for (let next = c + 1; next < last && room < MAX_SPILL; next++) {
+      if (covered.has(`${r}:${next}`) || displayText(cellByPosition(r, next), activeSheetName(), r, next)) break;
+      room += state.columnWidths[next];
+    }
+    if (!room) return;
+    element.classList.add("spills");
+    content.style.maxWidth = `calc(100% + ${room}px)`;
+  }
+
   function buildGridRow(r, top, matchSet, bounds, covered) {
     const row = document.createElement("div");
     row.className = "grid-row";
@@ -1781,6 +1806,9 @@
     row.dataset.row = String(r);
     row.style.top = `${top}px`;
     row.style.setProperty("--row-height", `${state.rowHeights[r]}px`);
+    // A low row needs its space for the text.
+    const spare = (state.rowHeights[r] / state.zoom - 20) / 2;
+    if (spare < (state.compactGrid ? 2 : 6)) row.style.setProperty("--cell-vertical-padding", `${Math.max(0, spare)}px`);
     row.style.width = `${gridWidth()}px`;
     const number = document.createElement("div");
     number.className = "grid-row-number";
@@ -1817,6 +1845,7 @@
     appendVisibleColumns(row, (c, frozen, edge) => {
       const element = createGridCell(r, c, matchSet, bounds);
       if (covered.has(`${r}:${c}`)) element.classList.add("merge-covered");
+      letTextSpill(element, r, c, covered);
       if (frozen) {
         element.classList.add("frozen-col");
         element.style.left = `${state.columnOffsets[c]}px`;

@@ -1,5 +1,6 @@
 import { createRequire } from "node:module";
 import { expect, test } from "@playwright/test";
+import JSZip from "jszip";
 import { lockOffice } from "./locked-files.mjs";
 
 const require = createRequire(import.meta.url);
@@ -191,4 +192,38 @@ test("a file opened while the password is asked takes over", async ({ page }) =>
   await page.setInputFiles("#fileInput", plain);
   await expect(page.locator("#fileName")).toHaveText("open.xlsx");
   await expect(page.locator("#passwordDialog")).toBeHidden();
+});
+
+test("ODS formatting and hidden rows arrive in the page", async ({ page }) => {
+  const plain = workbookFile("x.xlsx", { Data: [["head", 1], ["hidden", 2], ["last", 3]] });
+  const book = XLSX.read(plain.buffer);
+  const zip = await JSZip.loadAsync(XLSX.write(book, { bookType: "ods", type: "buffer" }));
+  let content = await zip.file("content.xml").async("string");
+  const namespace = 'xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0"';
+  if (!content.includes("xmlns:fo=")) content = content.replace("<office:document-content ", `<office:document-content ${namespace} `);
+  content = content.replace("</office:automatic-styles>", `<style:style style:name="mine" style:family="table-cell">
+    <style:table-cell-properties fo:background-color="#112233"/><style:text-properties fo:font-weight="bold"/></style:style></office:automatic-styles>`);
+  let cell = 0;
+  content = content.replace(/<table:table-cell /g, (tag) => (cell++ ? tag : `${tag}table:style-name="mine" `));
+  let row = 0;
+  content = content.replace(/<table:table-row/g, (tag) => (row++ === 1 ? `${tag} table:visibility="filter"` : tag));
+  zip.file("content.xml", content);
+  await page.setInputFiles("#fileInput", { ...plain, name: "styled.ods", buffer: await zip.generateAsync({ type: "nodebuffer" }) });
+  const first = page.locator('.grid-cell[data-row="0"][data-col="0"]');
+  await expect(first).toHaveCSS("background-color", "rgb(17, 34, 51)");
+  await expect(first).toHaveCSS("font-weight", "700");
+  await expect(page.locator('.grid-cell[data-row="2"][data-col="0"]')).toHaveText("last");
+  await expect(page.locator('.grid-cell[data-row="1"]')).toHaveCount(0);
+});
+
+test("long text runs over empty cells and the cells below it take the click", async ({ page }) => {
+  const long = "a title that is much longer than its own column can show at once";
+  await page.setInputFiles("#fileInput", workbookFile("long.xlsx", { Data: [[long], [long, "stop"], ["x", "", "", "", "end"]] }));
+  const width = (row) => page.locator(`.grid-cell[data-row="${row}"][data-col="0"]`).evaluate((cell) =>
+    cell.querySelector(".cell-content").getBoundingClientRect().right - cell.getBoundingClientRect().right);
+  await expect(page.locator("#fileName")).toHaveText("long.xlsx");
+  expect(await width(0)).toBeGreaterThan(50);
+  expect(await width(1)).toBeLessThanOrEqual(0);
+  await page.locator('.grid-cell[data-row="0"][data-col="1"]').click({ position: { x: 5, y: 12 } });
+  await expect(page.locator("#cellAddress")).toHaveText("B1");
 });

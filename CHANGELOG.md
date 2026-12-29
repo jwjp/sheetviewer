@@ -4,6 +4,11 @@
 
 ## Unreleased
 
+## 0.1.34 — Formatting of XLS and ODS files
+
+- Show fonts, colors, fills, borders, alignment, and rotation of XLS and ODS files, and the column widths and row heights of ODS files. XLS colors are the exact ones Excel stored, not the nearest of the old palette.
+- Fix hidden rows, hidden columns, and frozen panes of ODS files. They were read only when the page was opened from disk, so the Windows app and the website showed every row.
+- Let long text run over the empty cells next to it, as in Excel, and keep text in low rows from being cut off.
 - Web version: use the viewer without a connection after the first visit, install it like an app, and find a page for each format in English and Korean. The first page follows the language of the browser.
 
 ## 0.1.33 — A new formula engine and files with a password

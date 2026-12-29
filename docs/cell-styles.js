@@ -103,7 +103,7 @@
       const entry = child(border, side);
       const kind = entry?.getAttribute("style");
       if (!kind) continue;
-      const width = kind.includes("medium") ? 2 : kind.includes("thick") ? 3 : 1;
+      const width = kind.includes("medium") ? 2 : kind === "thick" || kind === "double" ? 3 : 1;
       const line = kind.includes("dash") ? "dashed" : kind.includes("dot") ? "dotted" : kind === "double" ? "double" : "solid";
       style[`border${side[0].toUpperCase()}${side.slice(1)}`] = `${width}px ${line} ${color(child(entry, "color"), theme) || "#687680"}`;
     }
@@ -624,6 +624,10 @@
   };
 
   function styleContext(workbook) {
+    // XLS and ODS files, see legacy-styles.js.
+    const legacy = (workbook?.SheetNames || []).map((name) => workbook.Sheets?.[name]?.["!styles"]);
+    if (legacy.some((sheet) => sheet?.cells instanceof Map))
+      return { legacy, defaultStyle: legacy.find(Boolean).base };
     const files = workbook?.files || {};
     const stylesXml = parse(files, "xl/styles.xml");
     if (!stylesXml) return null;
@@ -670,6 +674,10 @@
   }
 
   function extractSheet(context, index) {
+    if (context.legacy) {
+      const { cells = new Map(), rows = new Map(), columns = [] } = context.legacy[index] || {};
+      return { cells, rows, columns: new ColumnStyleIndex(columns), runs: new Map(), rules: [] };
+    }
     const id = context.sheetNodes[index]?.getAttributeNS(REL, "id");
     const path = context.paths.get(id) || `xl/worksheets/sheet${index + 1}.xml`;
     const xml = parse(context.files, path);

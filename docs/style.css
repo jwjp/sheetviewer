@@ -1066,6 +1066,21 @@ body.resizing-row * {
   max-width: none;
   white-space: nowrap;
 }
+/* The text lies over the empty cells after it, which still take the clicks. */
+.grid-cell.spills {
+  position: relative;
+  z-index: 1;
+  overflow: visible;
+}
+.grid-cell.spills.frozen-col {
+  position: sticky;
+  z-index: 3;
+}
+.grid-cell.spills .cell-content {
+  width: max-content;
+  overflow: hidden;
+  pointer-events: none;
+}
 .grid-cell.merge-covered {
   visibility: hidden;
 }

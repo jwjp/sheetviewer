@@ -1,11 +1,11 @@
-// Hidden rows and frozen panes that SheetJS does not copy onto the sheet.
-// XLS comes from BIFF ROW, PANE, and WINDOW2 records. ODS comes from the package XML.
+// Hidden rows, frozen panes, and formatting that SheetJS does not copy onto the sheet.
+// XLS comes from BIFF records. ODS comes from the package XML.
 // Loaded as a classic script in the browser and as CommonJS from node:test.
 (function (root, factory) {
-  const api = factory();
+  const api = factory(typeof require === "function" ? require("./legacy-styles.js") : root.LegacyStyles);
   if (typeof module === "object" && module.exports) module.exports = api;
   else root.BinarySheet = api;
-})(typeof globalThis !== "undefined" ? globalThis : this, function () {
+})(typeof globalThis !== "undefined" ? globalThis : this, function (LegacyStyles) {
   "use strict";
 
   const MAX_REPEAT = 100000;
@@ -86,12 +86,36 @@
     });
   }
 
+  /** Where the records of each sheet start, in the order of the sheet names. */
+  function sheetPlaces(data) {
+    const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+    const places = [];
+    for (let offset = 0; ;) {
+      const entry = record(view, offset);
+      if (!entry || entry.op === 0x000a) return places;
+      if (entry.op === 0x0085 && entry.len >= 4) places.push(view.getUint32(offset + 4, true));
+      offset += 4 + entry.len;
+    }
+  }
+
+  function applyBiffStyles(workbook, data) {
+    const styles = LegacyStyles.biffStyles(data);
+    const places = sheetPlaces(data);
+    if (places.length !== workbook.SheetNames.length) return;
+    places.forEach((place, index) => {
+      const sheet = workbook.Sheets[workbook.SheetNames[index]];
+      if (sheet && styles.has(place)) sheet["!styles"] = styles.get(place);
+    });
+  }
+
   function applyBiff(workbook) {
     const paths = workbook?.cfb?.FullPaths || [];
-    const index = paths.findIndex((path) => /(^|\/)Workbook$/i.test(path));
+    const find = (name) => paths.findIndex((path) => path.toLowerCase().split("/").pop() === name);
+    const index = find("workbook") >= 0 ? find("workbook") : find("book");
     const content = workbook?.cfb?.FileIndex?.[index]?.content;
     if (!content) return;
     applyHints(workbook, biffHints(content));
+    applyBiffStyles(workbook, bytesOf(content));
   }
 
   function attr(node, name) {
@@ -129,11 +153,13 @@
     return item?.textContent?.trim() || "";
   }
 
-  function odsSheetHints(contentXml, settingsXml) {
-    const parser = typeof DOMParser === "undefined" ? null : new DOMParser();
-    if (!parser || !contentXml) return [];
-    const content = parser.parseFromString(contentXml, "application/xml");
-    if (content.getElementsByTagName("parsererror").length) return [];
+  function parseXml(text) {
+    const parsed = text ? new DOMParser().parseFromString(text, "application/xml") : null;
+    return parsed && !parsed.getElementsByTagName("parsererror").length ? parsed : null;
+  }
+
+  function odsSheetHints(content, settings) {
+    if (!content) return [];
     const tables = Array.from(content.getElementsByTagName("*")).filter((node) => node.localName === "table");
     const hints = tables.map((table) => {
       const hiddenRows = [];
@@ -152,9 +178,7 @@
       });
       return { hiddenRows, hiddenCols, pane: null, filtering };
     });
-    if (!settingsXml) return hints;
-    const settings = parser.parseFromString(settingsXml, "application/xml");
-    if (settings.getElementsByTagName("parsererror").length) return hints;
+    if (!settings) return hints;
     const views = Array.from(settings.getElementsByTagName("*")).filter((node) => {
       if (node.localName !== "config-item-map-entry") return false;
       return configValue(node, "HorizontalSplitMode") || configValue(node, "VerticalSplitMode");
@@ -247,17 +271,35 @@
     return found;
   }
 
+  function applyOdsStyles(workbook, content, shared) {
+    const sheets = workbook.SheetNames.map((name) => workbook.Sheets[name] || {});
+    const sizes = sheets.map((sheet) => {
+      const [, letters, row] = /([A-Z]+)(\d+)$/.exec(sheet["!ref"] || "") || [, "", 0];
+      return { rows: Number(row), cols: Array.from(letters).reduce((sum, letter) => sum * 26 + letter.charCodeAt(0) - 64, 0) };
+    });
+    LegacyStyles.odsStyles(content, shared, sizes).forEach((found, index) => {
+      if (!sheets[index]) return;
+      sheets[index]["!styles"] = found;
+      if (found.widths.length) sheets[index]["!cols"] = Array.from(found.widths, (width) => (width ? { wpx: width } : {}));
+      if (found.heights.length) sheets[index]["!rows"] = Array.from(found.heights, (height) => (height ? { hpt: height } : {}));
+    });
+  }
+
   async function applyOds(workbook, input) {
-    const files = await zipText(input, ["content.xml", "settings.xml"]);
-    applyOdsHints(workbook, odsSheetHints(files.get("content.xml") || "", files.get("settings.xml") || ""));
+    const files = await zipText(input, ["content.xml", "styles.xml", "settings.xml"]);
+    const [content, shared, settings] = ["content.xml", "styles.xml", "settings.xml"].map((name) => parseXml(files.get(name)));
+    if (!content) return;
+    applyOdsStyles(workbook, content, shared);
+    applyOdsHints(workbook, odsSheetHints(content, settings));
   }
 
   async function prepare(workbook, input, kind) {
     try {
       if (kind === "xls") applyBiff(workbook);
-      if (kind === "ods" && input) await applyOds(workbook, input);
+      // A worker cannot read XML, so the page does this part.
+      if (kind === "ods" && input && typeof DOMParser !== "undefined") await applyOds(workbook, input);
     } catch (error) {
-      console.warn("Failed to read hidden rows or frozen panes:", error);
+      console.warn("Failed to read hidden rows, frozen panes, or formatting:", error);
     }
     if (workbook) delete workbook.cfb;
     return workbook;
@@ -266,7 +308,7 @@
   return {
     biffHints,
     applyBiff,
-    odsSheetHints,
+    odsSheetHints: (content, settings) => odsSheetHints(parseXml(content), parseXml(settings)),
     applyOdsHints,
     prepare,
     zipText,

@@ -455,8 +455,12 @@
       return text;
     }
 
-    function setLanguage(next) {
+    function use(next) {
       language = next === "en" ? "en" : "ko";
+    }
+
+    function setLanguage(next) {
+      use(next);
       try {
         storage?.setItem(KEY, language);
       } catch {
@@ -477,6 +481,7 @@
     return {
       t,
       apply,
+      use,
       setLanguage,
       language: () => language,
       locale: () => (language === "ko" ? "ko-KR" : "en-US"),
@@ -484,6 +489,9 @@
   }
 
   const store = typeof localStorage !== "undefined" ? create(localStorage) : create(null);
+  // A page of the web version has a language of its own.
+  const page = globalThis.SheetviewPage;
+  if (page) store.use(page.language);
   return {
     create,
     t: (...args) => store.t(...args),

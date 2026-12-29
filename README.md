@@ -49,7 +49,7 @@ We audited 95 valid `.cell` documents in a HanCell 2016 folder. Every document's
 - Calculate stored formulas for this session without changing the file. Saved values stay on screen until Calculate is turned on, and that choice is not remembered
 - Detect common CSV delimiters and Korean text encodings, or choose them by hand
 - Read a file again after it has changed on disk, with F5 in the Windows app
-- Use the web version without installing anything, or use the Windows app offline
+- Use the web version without installing anything, also offline after the first visit, or use the Windows app
 - Open a supported file from Windows Explorer with Sheetview
 - Download verified app updates automatically and install them from the app
 
@@ -127,7 +127,7 @@ Authenticode signing is separate from the updater signature. Store the PFX as ba
 
 ## Web deployment
 
-GitHub Pages serves the `docs` directory from `main`. Pushing changes to `docs` publishes a new web version.
+The web version adds a page for every format in English and Korean, a sitemap, and offline use. Its texts are in `site/pages.mjs`, and `npm run site` builds it from `docs/` and `site/` into `dist/`. A push to `main` runs the tests and deploys it to GitHub Pages.
 
 ## Development
 

@@ -21,6 +21,8 @@
   const MIN_ROW_HEIGHT = 22;
   const MAX_ROW_HEIGHT = 800;
   const ROW_LABEL_WIDTH = 62;
+  // The pages of the web version lie in folders below the scripts.
+  const BASE = document.documentElement.dataset.site || "./";
   const MAX_ROWS = 100000;
   const MAX_TEXT_ROWS = 1000000;
   const MAX_COLS = 1024;
@@ -806,7 +808,7 @@
         })();
       };
       try {
-        worker = new Worker("./parse-worker.js");
+        worker = new Worker(`${BASE}parse-worker.js`);
       } catch {
         parseHere();
         return;
@@ -961,7 +963,7 @@
       const unlockHere = () => window.SheetUnlock.open(bytes, kind, password).then(resolve, reject);
       let worker;
       try {
-        worker = new Worker("./unlock-worker.js");
+        worker = new Worker(`${BASE}unlock-worker.js`);
       } catch {
         unlockHere();
         return;
@@ -1006,7 +1008,7 @@
   // The bytes of a protected file without its password. Null means the reader
   // gave up, and undefined that the file has no protection.
   async function unlockFile(file, buffer, replaced) {
-    if (!window.SheetUnlock) await loadScript("./vendor/unlock.js");
+    if (!window.SheetUnlock) await loadScript(`${BASE}vendor/unlock.js`);
     const bytes = new Uint8Array(buffer);
     const kind = await window.SheetUnlock.lockOf(bytes);
     if (!kind) return undefined;
@@ -3773,7 +3775,9 @@
   $("languageButton").addEventListener("click", () => {
     const next = window.SheetviewI18n.language() === "ko" ? "en" : "ko";
     window.SheetviewI18n.setLanguage(next);
-    refreshChrome();
+    // The web version has every page in both languages. An open file stays open.
+    if (window.SheetviewPage?.other && !state.sheet) location.assign(window.SheetviewPage.other);
+    else refreshChrome();
   });
   $("hiddenButton").addEventListener("click", toggleRevealHidden);
   $("gotoButton").addEventListener("click", openGoto);
@@ -3934,6 +3938,8 @@
       rememberView();
     }, 160);
   });
+  // A file opened from the system with the installed web version.
+  window.addEventListener("sheetview-open", (event) => openFile(event.detail));
   refreshChrome();
   openStartupFile();
 })();

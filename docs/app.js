@@ -980,28 +980,26 @@
     });
   }
 
-  // Resolves to the typed password, or to null when the reader gives up.
+  let answerPassword = null;
+
+  function closePassword(answer) {
+    const resolve = answerPassword;
+    answerPassword = null;
+    $("passwordInput").value = "";
+    if ($("passwordDialog").open) $("passwordDialog").close();
+    resolve?.(answer);
+  }
+
+  // Resolves to the typed password, or to null when the reader gives up or
+  // opens another file.
   function askPassword(name, message) {
-    const dialog = $("passwordDialog");
-    if (dialog.open) dialog.close();
+    closePassword(null);
     $("passwordLabel").textContent = t("password.label", { name });
     $("passwordError").textContent = message;
-    $("passwordInput").value = "";
+    elements.toast.classList.add("hidden");
+    $("passwordDialog").showModal();
     return new Promise((resolve) => {
-      let answer = null;
-      const submit = (event) => {
-        event.preventDefault();
-        answer = $("passwordInput").value;
-        dialog.close();
-      };
-      $("passwordForm").addEventListener("submit", submit);
-      dialog.addEventListener("close", () => {
-        $("passwordForm").removeEventListener("submit", submit);
-        $("passwordInput").value = "";
-        resolve(answer);
-      }, { once: true });
-      elements.toast.classList.add("hidden");
-      dialog.showModal();
+      answerPassword = resolve;
     });
   }
 
@@ -1047,6 +1045,7 @@
     // A file chosen later wins, even when an earlier one finishes loading last.
     const openToken = ++state.openToken;
     const replaced = () => openToken !== state.openToken;
+    closePassword(null);
     showToast(t("file.opening"), false, 30000);
     try {
       const buffer = await file.arrayBuffer();
@@ -3778,7 +3777,15 @@
   });
   $("hiddenButton").addEventListener("click", toggleRevealHidden);
   $("gotoButton").addEventListener("click", openGoto);
-  $("passwordCancel").addEventListener("click", () => $("passwordDialog").close());
+  $("passwordForm").addEventListener("submit", (event) => {
+    event.preventDefault();
+    closePassword($("passwordInput").value);
+  });
+  $("passwordCancel").addEventListener("click", () => closePassword(null));
+  $("passwordDialog").addEventListener("close", () => {
+    // The event comes late, when the dialog may already ask for the next file.
+    if (!$("passwordDialog").open) closePassword(null);
+  });
   $("gotoCancel").addEventListener("click", () => $("gotoDialog").close());
   $("gotoForm").addEventListener("submit", (event) => {
     event.preventDefault();

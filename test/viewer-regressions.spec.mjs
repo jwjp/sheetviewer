@@ -175,3 +175,20 @@ test("a protected workbook asks for its password", async ({ page }) => {
   await page.setInputFiles("#fileInput", { ...plain, name: "free.xlsx", buffer: lockOffice(plain.buffer, "VelvetSweatshop") });
   await expect(page.locator("#fileName")).toHaveText("free.xlsx");
 });
+
+test("a file opened while the password is asked takes over", async ({ page }) => {
+  const plain = workbookFile("open.xlsx", { Data: [["plain"]] });
+  const locked = (name, password) => ({ ...plain, name, buffer: lockOffice(plain.buffer, password) });
+  await page.setInputFiles("#fileInput", locked("first.xlsx", "one"));
+  await expect(page.locator("#passwordLabel")).toContainText("first.xlsx");
+  await page.setInputFiles("#fileInput", locked("second.xlsx", "two"));
+  await expect(page.locator("#passwordLabel")).toContainText("second.xlsx");
+  await page.locator("#passwordInput").fill("two");
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#fileName")).toHaveText("second.xlsx");
+  await page.setInputFiles("#fileInput", locked("third.xlsx", "three"));
+  await expect(page.locator("#passwordLabel")).toContainText("third.xlsx");
+  await page.setInputFiles("#fileInput", plain);
+  await expect(page.locator("#fileName")).toHaveText("open.xlsx");
+  await expect(page.locator("#passwordDialog")).toBeHidden();
+});

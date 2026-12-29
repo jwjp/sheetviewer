@@ -167,6 +167,7 @@ test("sheet visibility, frozen panes, validation, and filters are read from work
   assert.match(filters[0][0].summary, /Keep/);
   const rules = CellStyles.validations(workbook)[0];
   assert.equal(CellStyles.validationMessage(rules, 1, 1), "List: Yes, No, Maybe");
+  assert.equal(CellStyles.validationMessage(rules, 1, 1, "ko"), "목록: Yes, No, Maybe");
   assert.equal(CellStyles.validationMessage(rules, 0, 0), "");
 });
 

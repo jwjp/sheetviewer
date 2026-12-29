@@ -887,7 +887,10 @@
       if (!range || range.e.r < range.s.r + 1) continue;
       const span = { r1: range.s.r + 1, r2: range.e.r };
       const summary = SheetLogic.describeFilter(sheet, filter, range);
-      if (summary) span.summary = summary;
+      if (summary) {
+        span.summary = summary;
+        span.summaryKo = SheetLogic.describeFilter(sheet, filter, range, "ko");
+      }
       spans.push(span);
     }
     return spans;
@@ -1275,6 +1278,33 @@
     return String(value ?? "").replace(/\s+/g, " ").trim();
   }
 
+  function describeValidationKo(node) {
+    const type = node.getAttribute("type") || "none";
+    const first = cleanFormula(child(node, "formula1")?.textContent);
+    const second = cleanFormula(child(node, "formula2")?.textContent);
+    if (type === "list") {
+      if (first.startsWith('"') && first.endsWith('"')) {
+        const items = first.slice(1, -1).split(",").map((item) => item.trim()).filter(Boolean);
+        const extra = items.length > 8 ? ` 외 ${items.length - 8}개` : "";
+        return items.length ? `목록: ${items.slice(0, 8).join(", ")}${extra}` : "목록";
+      }
+      return first ? `목록 원본: ${first.replace(/\$/g, "")}` : "목록";
+    }
+    if (type === "custom") return `사용자 지정 규칙 ${first}`.trim();
+    const name = {
+      whole: "정수", decimal: "소수", date: "날짜", time: "시간", textLength: "글자 수",
+    }[type];
+    if (!name) return cleanLabel(node.getAttribute("prompt"), 120);
+    const operator = node.getAttribute("operator") || "between";
+    if (operator === "between") return second ? `${name} ${first} ~ ${second}` : `${name} ${first}`;
+    if (operator === "notBetween") return `${name} ${first} ~ ${second} 제외`;
+    const sign = {
+      equal: "=", notEqual: "≠", greaterThan: ">", lessThan: "<",
+      greaterThanOrEqual: "≥", lessThanOrEqual: "≤",
+    }[operator];
+    return sign ? `${name} ${sign} ${first}` : name;
+  }
+
   function describeValidation(node) {
     const type = node.getAttribute("type") || "none";
     const formula1 = cleanFormula(child(node, "formula1")?.textContent);
@@ -1326,7 +1356,7 @@
           const ranges = validationRanges(node.getAttribute("sqref"));
           const message = describeValidation(node);
           if (!ranges.length || !message) continue;
-          rules.push({ ranges, message });
+          rules.push({ ranges, message, messageKo: describeValidationKo(node) });
         }
         return rules;
       });
@@ -1336,12 +1366,12 @@
     }
   }
 
-  function validationMessage(rules, row, column) {
+  function validationMessage(rules, row, column, language = "en") {
     let message = "";
     for (const rule of rules || []) {
       if (rule.ranges.some((range) => row >= range.s.r && row <= range.e.r &&
           column >= range.s.c && column <= range.e.c))
-        message = rule.message;
+        message = language === "ko" ? rule.messageKo : rule.message;
     }
     return message;
   }

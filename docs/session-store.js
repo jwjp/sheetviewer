@@ -19,10 +19,17 @@
     }
 
     function write(entries) {
-      storage.setItem(key, JSON.stringify(entries.slice(0, limit)));
+      try {
+        storage.setItem(key, JSON.stringify(entries.slice(0, limit)));
+      } catch {
+        // A full or blocked store must not stop the file from opening.
+      }
     }
 
+    // The desktop shell hands over bytes, so its files have no stable modified
+    // time. Their path identifies them instead.
     function fileId(file) {
+      if (file?.sheetviewPath) return `path:${file.sheetviewPath}`;
       return [file?.name || "", file?.size || 0, file?.lastModified || 0].join(":");
     }
 
@@ -45,7 +52,8 @@
         viewQuery: view.viewQuery ?? previous.viewQuery ?? "",
         path: view.path || previous.path || "",
       };
-      write([entry, ...read().filter((item) => item.id !== id)]);
+      write([entry, ...read().filter((item) =>
+        item.id !== id && !(entry.path && item.path === entry.path))]);
       return entry;
     }
 
@@ -53,7 +61,11 @@
       return read().slice(0, limit);
     }
 
-    return { recall, remember, list, fileId };
+    function clear() {
+      write([]);
+    }
+
+    return { recall, remember, list, clear, fileId };
   }
 
   const store = typeof localStorage !== "undefined" ? create(localStorage) : null;
@@ -62,5 +74,6 @@
     recall: (file) => store?.recall(file) || null,
     remember: (file, view) => store?.remember(file, view) || null,
     list: () => store?.list() || [],
+    clear: () => store?.clear(),
   };
 });

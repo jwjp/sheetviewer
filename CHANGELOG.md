@@ -4,6 +4,20 @@
 
 ## Unreleased
 
+## 0.1.32 — Correct calculation and reliable large files
+
+- Fix Calculate. `SUM(A2:A100)` no longer picks up A1 when the data ends before row 100, functions can read cells that are formulas themselves, error cells are no longer added as numbers, long chains are followed to the end, and very small results are not shown as 0.
+- Calculate `MAX`, `MIN`, `COUNTA`, `MATCH`, `XLOOKUP`, `SUMIFS`, `COUNTIFS`, `MEDIAN`, `RANK`, `SUBSTITUTE`, `TEXTJOIN`, and about 30 other functions that used to keep their saved values. Calculation runs in short steps, so the window keeps responding, and pressing the button again stops it.
+- Reach every row of a tall file. A CSV file with a million rows used to stop near row 987,000, or half of that at 200% zoom.
+- Keep the scroll area in step with the row filter, and show how many rows it leaves.
+- Go to the first match when Enter is pressed right after typing, and ignore the results of an earlier search.
+- Keep the file chosen last when an earlier one finishes loading after it, and keep your place when formatting arrives.
+- Choose the encoding and delimiter of a CSV file, read UTF-16 without a byte order mark and `sep=` lines, and show the sum and average of CSV numbers.
+- Open the sheet that was active when the file was saved, and skip a hidden first sheet.
+- Move by a screen with Page Up and Page Down, switch sheets with Ctrl+Page Up and Ctrl+Page Down, open with Ctrl+O, and print pages with Ctrl+P.
+- Say when a file is password protected, show filter and validation descriptions in Korean, and wrap the toolbar in a narrow window.
+- Windows app: restore the view of recent files and list each file once, read a changed file again with F5, clear the recent list, show the file name in the title bar, and keep an existing file when an export does not finish.
+
 ## 0.1.31 — Calculated formulas and a Korean interface
 
 - Add Calculate. It recomputes stored formulas for this session from the saved inputs and does not change the file. The grid starts with the saved values, and that choice is not remembered.

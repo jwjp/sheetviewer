@@ -1,0 +1,150 @@
+import { createRequire } from "node:module";
+import { expect, test } from "@playwright/test";
+
+const require = createRequire(import.meta.url);
+const XLSX = require("../docs/vendor/xlsx.full.min.js");
+
+function workbookFile(name, sheets, prepare) {
+  const workbook = XLSX.utils.book_new();
+  for (const [title, rows] of Object.entries(sheets))
+    XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet(rows), title);
+  prepare?.(workbook);
+  return {
+    name,
+    mimeType: "application/octet-stream",
+    buffer: Buffer.from(XLSX.write(workbook, { bookType: "xlsx", type: "buffer" })),
+  };
+}
+
+function textFile(name, text) {
+  return { name, mimeType: "text/csv", buffer: Buffer.from(text) };
+}
+
+function tallRows(count) {
+  return Array.from({ length: count }, (_, index) => [index % 500 ? `row${index}` : `keep${index}`, index]);
+}
+
+const lastRow = (page) => page.evaluate(() =>
+  Math.max(...[...document.querySelectorAll(".grid-row")].map((row) => Number(row.dataset.row) + 1)));
+
+let errors;
+test.beforeEach(async ({ page }) => {
+  errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  page.on("console", (message) => {
+    if (/Content Security Policy/i.test(message.text())) errors.push(message.text());
+  });
+  await page.goto("/");
+});
+test.afterEach(() => expect(errors).toEqual([]));
+
+test("the scroll area follows the row filter in both directions", async ({ page }) => {
+  await page.locator("#fileInput").setInputFiles(workbookFile("tall.xlsx", { Data: tallRows(3000) }));
+  const height = () => page.evaluate(() => document.querySelector("#gridInner").offsetHeight);
+  await expect(page.locator("#dimensionText")).toContainText("3,000행");
+  await expect.poll(height).toBeGreaterThan(100000);
+  await page.locator("#viewFilter").fill("keep");
+  await expect(page.locator("#dimensionText")).toContainText("필터 결과 6행");
+  expect(await height()).toBeLessThan(1000);
+  await page.locator("#viewFilter").fill("");
+  await expect.poll(height).toBeGreaterThan(100000);
+});
+
+test("Enter right after typing goes to the first match", async ({ page }) => {
+  await page.locator("#fileInput").setInputFiles(workbookFile("find.xlsx", { Data: tallRows(3000) }));
+  await expect(page.locator("#dimensionText")).toContainText("3,000행");
+  await page.locator("#searchInput").fill("row12");
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#searchCount")).toHaveText("1/111");
+  await expect(page.locator("#cellAddress")).toHaveText("A13");
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#searchCount")).toHaveText("2/111");
+});
+
+test("every row of a million-row file can be reached", async ({ page }) => {
+  let text = "";
+  for (let i = 1; i <= 1000000; i += 1) text += `${i}\n`;
+  await page.locator("#fileInput").setInputFiles(textFile("million.csv", text));
+  await expect(page.locator("#dimensionText")).toContainText("1,000,000행");
+  await page.locator("#zoomIn").click();
+  const scrollTo = (value) => page.evaluate((top) => {
+    document.querySelector("#gridViewport").scrollTop = top;
+  }, value);
+  await scrollTo(1e9);
+  await expect.poll(() => lastRow(page)).toBe(1000000);
+  await expect(page.locator(".grid-cell").filter({ hasText: /^1000000$/ })).toBeInViewport();
+  await scrollTo(0);
+  await expect(page.locator(".grid-cell").filter({ hasText: /^1$/ })).toBeInViewport();
+
+  await page.locator("#gridViewport").focus();
+  await page.keyboard.press("Control+g");
+  await page.locator("#gotoInput").fill("A500000");
+  await page.keyboard.press("Enter");
+  const middle = page.locator(".grid-cell").filter({ hasText: /^500000$/ });
+  await expect(middle).toBeInViewport();
+  // A wheel turn moves by pixels, not by a share of the whole sheet.
+  await page.locator("#gridViewport").hover();
+  await page.mouse.wheel(0, 120);
+  await expect(middle).toBeInViewport();
+  await page.locator(".grid-cell").filter({ hasText: /^499995$/ }).click();
+  await expect(page.locator("#cellAddress")).toHaveText("A499995");
+  await page.keyboard.press("PageDown");
+  await expect(page.locator(".selection-focus")).toBeInViewport();
+  await page.keyboard.press("Control+End");
+  await expect(page.locator("#cellAddress")).toHaveText("A1000000");
+  await expect(page.locator(".selection-focus")).toBeInViewport();
+});
+
+test("a CSV file can be read again with another encoding and delimiter", async ({ page }) => {
+  await page.locator("#fileInput").setInputFiles({
+    name: "latin.csv",
+    mimeType: "text/csv",
+    buffer: Buffer.from([0x63, 0x61, 0x66, 0xe9, 0x7c, 0x31, 0x2c, 0x35, 0x0a, 0x78, 0x7c, 0x32, 0x2c, 0x35]),
+  });
+  await expect(page.locator("#textOptions")).toBeVisible();
+  await page.locator("#textEncoding").selectOption("windows-1252");
+  await page.locator("#textDelimiter").selectOption("|");
+  await expect(page.locator('.grid-cell[data-row="0"][data-col="0"]')).toHaveText("café");
+  await expect(page.locator('.grid-cell[data-row="0"][data-col="1"]')).toHaveText("1,5");
+  await expect(page.locator("#textEncoding")).toHaveValue("windows-1252");
+});
+
+test("selecting numbers in a CSV file shows their sum", async ({ page }) => {
+  await page.locator("#fileInput").setInputFiles(textFile("sum.csv", "name,qty\na,10\nb,\"1,000\"\n"));
+  await page.locator('.grid-column[data-col="1"]').click();
+  await expect(page.locator("#selectionStats")).toContainText("합계 1,010");
+  await expect(page.locator("#selectionStats")).toContainText("평균 505");
+});
+
+test("the sheet that was active when the file was saved opens first", async ({ page }) => {
+  await page.locator("#fileInput").setInputFiles(
+    workbookFile("hidden.xlsx", { One: [["first"]], Two: [["second"]] }, (workbook) => {
+      workbook.Workbook = { Sheets: [{ name: "One", Hidden: 1 }, { name: "Two", Hidden: 0 }] };
+    }));
+  await expect(page.locator('.sheet-tab[aria-selected="true"]')).toHaveText("Two");
+  await page.locator('.sheet-tab[aria-selected="true"]').press("ArrowLeft");
+  await expect(page.locator('.sheet-tab[aria-selected="true"]')).toContainText("One");
+});
+
+test("the file chosen last stays open", async ({ page }) => {
+  const slow = workbookFile("slow.xlsx", { Data: tallRows(20000) });
+  await page.locator("#fileInput").setInputFiles(slow);
+  await page.locator("#fileInput").setInputFiles(textFile("fast.csv", "quick,1\n"));
+  await expect(page.locator("#fileName")).toHaveText("fast.csv");
+  await page.waitForTimeout(2500);
+  await expect(page.locator("#fileName")).toHaveText("fast.csv");
+  await expect(page.locator(".grid-cell").filter({ hasText: "quick" })).toBeVisible();
+});
+
+test("an encrypted workbook says that it needs its password removed", async ({ page }) => {
+  const container = XLSX.CFB.utils.cfb_new();
+  XLSX.CFB.utils.cfb_add(container, "/EncryptionInfo", Buffer.alloc(64));
+  XLSX.CFB.utils.cfb_add(container, "/EncryptedPackage", Buffer.alloc(64));
+  await page.locator("#fileInput").setInputFiles({
+    name: "locked.xlsx",
+    mimeType: "application/octet-stream",
+    buffer: Buffer.from(XLSX.CFB.write(container, { type: "buffer" })),
+  });
+  await expect(page.locator("#toast")).toContainText("암호");
+  await expect(page.locator("#toast")).toHaveClass(/error/);
+});

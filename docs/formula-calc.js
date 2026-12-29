@@ -6,13 +6,22 @@
   const Parser = typeof module === "object" && module.exports
     ? require("./vendor/formula-parser.min.js")
     : root.FormulaParser;
-  const api = factory(Parser);
+  const Functions = typeof module === "object" && module.exports
+    ? require("./formula-functions.js")
+    : root.FormulaFunctions;
+  const api = factory(Parser, Functions);
   if (typeof module === "object" && module.exports) module.exports = api;
   else root.FormulaCalc = api;
-})(typeof globalThis !== "undefined" ? globalThis : this, function (FormulaParser) {
+})(typeof globalThis !== "undefined" ? globalThis : this, function (FormulaParser, FormulaFunctions) {
   "use strict";
 
-  const MAX_EVALUATIONS = 200000;
+  // The parser recurses once per dependency. Longer chains are unwound and
+  // continued from the deepest cell so that they do not exhaust the stack.
+  const MAX_DEPTH = 48;
+  // A range up to this size keeps its exact shape. A larger one, such as a
+  // whole column, stops at the last used row and column of the workbook.
+  const MAX_EXACT_RANGE = 20000;
+  const MAX_CACHED_RANGE_CELLS = 2000000;
 
   function formulaOf(cell) {
     if (typeof cell?.f !== "string") return "";
@@ -46,6 +55,8 @@
           // Keep a general number when the saved format cannot be applied.
         }
       }
+      if (value !== 0 && (Math.abs(value) < 1e-9 || Math.abs(value) >= 1e15))
+        return String(Number(value.toPrecision(6))).replace("e", "E");
       return String(Math.round(value * 1e10) / 1e10);
     }
     if (value == null) return "";
@@ -54,12 +65,16 @@
 
   function rawValue(cell) {
     if (!cell || cell.v == null || cell.v === "") return null;
+    // An error cell stores a numeric code, which must not be read as a number.
+    if (cell.t === "e") {
+      const name = String(cell.w || "#VALUE!");
+      return new FormulaParser.FormulaError(name.startsWith("#") ? name : "#VALUE!");
+    }
     if (cell.t === "b") return Boolean(cell.v);
     if (cell.t === "n" || cell.t === "d" || typeof cell.v === "number") {
       const number = Number(cell.v);
       return Number.isFinite(number) ? number : null;
     }
-    if (cell.t === "e") return errorText(cell.w || cell.v) || "#VALUE!";
     return String(cell.v);
   }
 
@@ -72,7 +87,11 @@
     for (const name of workbook?.SheetNames || []) sheets.set(name, workbook.Sheets[name]);
     const cache = new Map();
     const visiting = new Set();
-    let evaluations = 0;
+    const rangeCache = new Map();
+    let cachedRangeCells = 0;
+    let depth = 0;
+    let deferred = null;
+    let used = null;
     let fallbacks = 0;
     let currentSheet = workbook?.SheetNames?.[0] || "";
 
@@ -106,6 +125,17 @@
       return span;
     }
 
+    function workbookSpan() {
+      if (used) return used;
+      used = { rows: 1, cols: 1 };
+      for (const name of sheets.keys()) {
+        const span = usedSpan(name);
+        used.rows = Math.max(used.rows, span.rows);
+        used.cols = Math.max(used.cols, span.cols);
+      }
+      return used;
+    }
+
     function remember(key, value, fallback) {
       if (fallback) fallbacks += 1;
       const entry = { value, fallback: Boolean(fallback) };
@@ -120,50 +150,85 @@
       if (cached) return cached;
       const cell = cellAt(resolved, row, col);
       const formula = formulaOf(cell);
-      if (!resolved || !formula) return remember(key, rawValue(cell), false);
-      if (visiting.has(key) || evaluations >= MAX_EVALUATIONS) throw new Error("cycle");
+      if (!resolved || !formula) return { value: rawValue(cell), fallback: false };
+      if (visiting.has(key)) throw new Error("cycle");
+      if (depth >= MAX_DEPTH) {
+        deferred = { key, name: resolved, row, col };
+        throw new Error("deferred");
+      }
       visiting.add(key);
-      evaluations += 1;
+      depth += 1;
       const previous = currentSheet;
       currentSheet = resolved;
       try {
-        const value = parser.parse(formula, { sheet: resolved, row, col });
-        visiting.delete(key);
-        currentSheet = previous;
+        const value = parserAt(depth).parse(formula, { sheet: resolved, row, col });
+        // Functions such as IFERROR can swallow the signal to continue later.
+        if (deferred) throw new Error("deferred");
         return remember(key, value, false);
-      } catch {
-        visiting.delete(key);
-        currentSheet = previous;
+      } catch (error) {
+        if (deferred) throw error;
         return remember(key, rawValue(cell), true);
+      } finally {
+        visiting.delete(key);
+        depth -= 1;
+        currentSheet = previous;
       }
+    }
+
+    // Starts an evaluation. A chain that is too deep is finished from its far end.
+    function resolve(name, row, col) {
+      const pending = [{ key: `${name}\0${row}\0${col}`, name, row, col }];
+      const waiting = new Set([pending[0].key]);
+      let result = null;
+      while (pending.length) {
+        const target = pending.at(-1);
+        deferred = null;
+        try {
+          result = evaluate(target.name, target.row, target.col);
+        } catch {
+          const next = deferred;
+          deferred = null;
+          if (next && !waiting.has(next.key)) {
+            pending.push(next);
+            waiting.add(next.key);
+            continue;
+          }
+          // The chain came back to a cell that is still waiting for it.
+          result = remember(target.key, rawValue(cellAt(target.name, target.row, target.col)), true);
+        }
+        pending.pop();
+        waiting.delete(target.key);
+      }
+      return result;
     }
 
     function rangeRows(ref) {
       const name = sheetName(ref.sheet);
-      const span = usedSpan(name);
-      let rowStart = ref.from?.row || 1;
-      let rowEnd = ref.to?.row || span.rows;
-      let colStart = ref.from?.col || 1;
-      let colEnd = ref.to?.col || span.cols;
-      if (rowEnd - rowStart + 1 > span.rows) {
-        rowStart = 1;
-        rowEnd = span.rows;
+      const span = workbookSpan();
+      const rowStart = Math.max(1, ref.from?.row || 1);
+      const colStart = Math.max(1, ref.from?.col || 1);
+      let rowEnd = Math.max(rowStart, ref.to?.row || span.rows);
+      let colEnd = Math.max(colStart, ref.to?.col || span.cols);
+      // The start never moves: SUM(A2:A100) must not pick up A1.
+      if ((rowEnd - rowStart + 1) * (colEnd - colStart + 1) > MAX_EXACT_RANGE) {
+        rowEnd = Math.max(rowStart, Math.min(rowEnd, span.rows));
+        colEnd = Math.max(colStart, Math.min(colEnd, span.cols));
       }
-      if (colEnd - colStart + 1 > span.cols) {
-        colStart = 1;
-        colEnd = span.cols;
-      }
-      rowStart = Math.max(1, rowStart);
-      colStart = Math.max(1, colStart);
-      rowEnd = Math.min(rowEnd, maxRows);
-      colEnd = Math.min(colEnd, maxCols);
+      const key = `${name}\0${rowStart}\0${colStart}\0${rowEnd}\0${colEnd}`;
+      const cached = rangeCache.get(key);
+      if (cached) return cached.map((line) => line.slice());
       const rows = [];
       for (let row = rowStart; row <= rowEnd; row += 1) {
         const line = [];
         for (let col = colStart; col <= colEnd; col += 1) line.push(evaluate(name, row, col).value);
         rows.push(line);
       }
-      return rows.length ? rows : [[null]];
+      const size = rows.length * rows[0].length;
+      if (cachedRangeCells + size <= MAX_CACHED_RANGE_CELLS) {
+        cachedRangeCells += size;
+        rangeCache.set(key, rows.map((line) => line.slice()));
+      }
+      return rows;
     }
 
     function cellResult(position) {
@@ -172,15 +237,23 @@
       return entry.value;
     }
 
-    const parser = new FormulaParser({
-      onCell: (position) => cellResult(position),
-      onRange: (ref) => rangeRows(ref),
-    });
+    // A parser cannot start another formula while it is reading one, so every
+    // level of nested references has its own.
+    const parsers = [];
+    const functions = FormulaFunctions.create(FormulaParser.FormulaError);
+    function parserAt(level) {
+      parsers[level] ||= new FormulaParser({
+        onCell: (position) => cellResult(position),
+        onRange: (ref) => rangeRows(ref),
+        functions,
+      });
+      return parsers[level];
+    }
 
     function text(name, row, col) {
       const cell = cellAt(sheetName(name), row + 1, col + 1);
       if (!formulaOf(cell)) return null;
-      const result = evaluate(name, row + 1, col + 1);
+      const result = resolve(sheetName(name), row + 1, col + 1);
       if (result.fallback) return null;
       return present(result.value, cell);
     }
@@ -188,7 +261,7 @@
     function number(name, row, col) {
       const cell = cellAt(sheetName(name), row + 1, col + 1);
       if (!formulaOf(cell)) return null;
-      const result = evaluate(name, row + 1, col + 1);
+      const result = resolve(sheetName(name), row + 1, col + 1);
       if (result.fallback || typeof result.value !== "number" || !Number.isFinite(result.value)) return null;
       return result.value;
     }

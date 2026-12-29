@@ -25,6 +25,12 @@
   const MAX_TEXT_ROWS = 1000000;
   const MAX_COLS = 1024;
   const COL_OVERSCAN = 2;
+  // Chromium stops laying out an element near 33.5 million device pixels, so
+  // this stays safe on a screen scaled to 300%.
+  const MAX_SCROLL_HEIGHT = 8000000;
+  const TEXT_EXTENSIONS = ["csv", "tsv", "txt"];
+  // Statistics over more cells than this wait until the selection settles.
+  const IMMEDIATE_STAT_CELLS = 200000;
   const MAX_FILE_BYTES = 30 * 1024 * 1024;
   // Clipboard data is built synchronously, so very large ranges can freeze the view.
   const MAX_COPY_CELLS = 500000;
@@ -141,7 +147,10 @@
     measureToken: 0,
     openToken: 0,
     rowRenderKey: 0,
+    layoutVersion: 0,
+    textOptions: {},
   };
+  const tauriInvoke = window.__TAURI__?.core?.invoke;
   let toastTimer = 0;
   let searchGeneration = 0;
   let dragDepth = 0;
@@ -216,6 +225,52 @@
 
   function gridHeight() {
     return state.rowOffsets.at(-1);
+  }
+
+  let scrollScale = window.GridMetrics.scrollScale(0, 0, MAX_SCROLL_HEIGHT);
+  let scrollShift = 0;
+  let lastScrollTop = 0;
+
+  // Row offsets count content pixels. The scroll area can be shorter than the
+  // content, and scrollShift is the distance between the two at this position.
+  function contentTop() {
+    return elements.gridViewport.scrollTop + scrollShift;
+  }
+
+  function updateScrollScale() {
+    scrollScale = window.GridMetrics.scrollScale(
+      gridHeight(), elements.gridViewport.clientHeight, MAX_SCROLL_HEIGHT);
+    elements.gridInner.style.height = `${scrollScale.height}px`;
+  }
+
+  function setContentTop(y) {
+    const viewport = elements.gridViewport;
+    const next = Math.max(0, Math.min(gridHeight() - viewport.clientHeight, y));
+    viewport.scrollTop = scrollScale.toScroll(next);
+    lastScrollTop = viewport.scrollTop;
+    scrollShift = scrollScale.scaled ? next - lastScrollTop : 0;
+  }
+
+  // Wheel and key scrolling move the content pixel for pixel. A longer jump,
+  // such as dragging the scrollbar, moves in proportion to the whole sheet.
+  function followScroll() {
+    if (!scrollScale.scaled) {
+      scrollShift = 0;
+      return;
+    }
+    const viewport = elements.gridViewport;
+    const top = viewport.scrollTop;
+    const moved = top - lastScrollTop;
+    if (!moved) return;
+    lastScrollTop = top;
+    const near = viewport.clientHeight * 2;
+    if (Math.abs(moved) > near) {
+      scrollShift = scrollScale.toContent(top) - top;
+      return;
+    }
+    const target = top + scrollShift;
+    const nearEnd = top < near || top > scrollScale.height - viewport.clientHeight - near;
+    if (nearEnd && Math.abs(scrollScale.toScroll(target) - top) > 1) setContentTop(target);
   }
 
   function rowAtOffset(y) {
@@ -493,6 +548,7 @@
   }
 
   function applyFreezeLayout(pane) {
+    state.layoutVersion++;
     state.freeze = normalizeFreeze(pane);
     // Base sizes stay at 100%. Zoom and hidden rows above a scrolled freeze
     // are applied only to the sizes used for layout.
@@ -574,11 +630,11 @@
     const width = state.columnWidths[c];
     if (!isFrozenRow(r) && height > 0) {
       const chromeTop = state.rowOffsets[0] + frozenRowHeight();
-      const visibleTop = viewport.scrollTop + chromeTop;
-      const visibleBottom = viewport.scrollTop + viewport.clientHeight;
-      if (top < visibleTop) viewport.scrollTop = Math.max(0, top - chromeTop);
+      const visibleTop = contentTop() + chromeTop;
+      const visibleBottom = contentTop() + viewport.clientHeight;
+      if (top < visibleTop) setContentTop(top - chromeTop);
       else if (top + height > visibleBottom)
-        viewport.scrollTop = top + height - viewport.clientHeight;
+        setContentTop(top + height - viewport.clientHeight);
     }
     if (!isFrozenCol(c) && width > 0) {
       const chromeLeft = ROW_LABEL_WIDTH + frozenColWidth();
@@ -650,14 +706,25 @@
     return state.cellKeys.some((key) => formulaText(state.sheet[key]));
   }
 
-  function warmActiveFormulas() {
-    if (!state.calc || !state.sheet || state.sheet["!text"]) return;
+  // Calculates the sheet in short slices so the window keeps responding.
+  // Resolves to false when the run was cancelled or another file was opened.
+  async function warmActiveFormulas(run) {
+    const { calc, sheet, cellKeys } = state;
     const name = activeSheetName();
-    for (const key of state.cellKeys) {
-      if (!formulaText(state.sheet[key])) continue;
+    let sliceStart = performance.now();
+    for (let index = 0; index < cellKeys.length; index++) {
+      const key = cellKeys[index];
+      if (!formulaText(sheet[key])) continue;
       const address = XLSX.utils.decode_cell(key);
-      state.calc.text(name, address.r, address.c);
+      calc.text(name, address.r, address.c);
+      if (performance.now() - sliceStart < 40) continue;
+      const percent = Math.floor((index / cellKeys.length) * 100);
+      $("calcButton").textContent = t("calc.working", { percent });
+      await yieldToUi();
+      if (run !== calcRun) return false;
+      sliceStart = performance.now();
     }
+    return true;
   }
 
   // Selection statistics use stored numbers while formula view is on.
@@ -808,7 +875,65 @@
     state.searchIndex[sheetIndex] = built;
   }
 
-  async function openFile(file) {
+  // The sheet that was open when the file was saved, unless it is hidden.
+  function defaultSheetIndex(workbook) {
+    const hidden = (index) => Boolean(workbook.Workbook?.Sheets?.[index]?.Hidden);
+    const active = Number(workbook.Workbook?.WBView?.[0]?.activeTab) || 0;
+    if (active > 0 && active < workbook.SheetNames.length && !hidden(active)) return active;
+    return Math.max(0, workbook.SheetNames.findIndex((_, index) => !hidden(index)));
+  }
+
+  function captureView() {
+    const chrome = state.rowOffsets[0] + frozenRowHeight();
+    return {
+      selected: state.selected,
+      selectionAnchor: state.selectionAnchor,
+      selectionScope: state.selectionScope,
+      scrolled: contentTop() > 0,
+      topRow: rowAtOffset(contentTop() + chrome),
+      left: elements.gridViewport.scrollLeft,
+    };
+  }
+
+  // Formatting arrives after the first paint. Keep the place the reader has
+  // already moved to instead of returning to the top.
+  function restoreView(view) {
+    const { r, c } = view.selected;
+    if (state.rowHeights[r] > 0 && state.columnWidths[c] > 0) {
+      state.selected = view.selected;
+      state.selectionAnchor = view.selectionAnchor;
+      state.selectionScope = view.selectionScope;
+      updateSelectionBar();
+      syncSelectionClasses();
+    }
+    if (view.scrolled)
+      setContentTop(state.rowOffsets[view.topRow] - state.rowOffsets[0] - frozenRowHeight());
+    elements.gridViewport.scrollLeft = view.left;
+    scheduleRender();
+  }
+
+  async function readTextWorkbook(buffer, ext, textOptions) {
+    const { text, delimiter } = window.CsvText.prepareText(buffer, ext, textOptions);
+    const reader = window.CsvText.openReader(text, delimiter, {
+      maxRows: MAX_TEXT_ROWS,
+      maxCols: MAX_COLS,
+    });
+    while (!reader.read(20000).done) await yieldToUi();
+    const parsed = reader.result();
+    const shownRows = Math.max(parsed.rows.length, 1);
+    const shownCols = Math.max(Math.min(parsed.cols, MAX_COLS), 1);
+    return {
+      SheetNames: ["Sheet1"],
+      Sheets: {
+        Sheet1: {
+          "!ref": `A1:${columnName(shownCols - 1)}${shownRows}`,
+          "!text": parsed,
+        },
+      },
+    };
+  }
+
+  async function openFile(file, textOptions = {}) {
     if (!file) return;
     const ext = extension(file.name);
     if (!ACCEPTED.has(ext)) {
@@ -819,6 +944,9 @@
       showToast(t("file.large"), true);
       return;
     }
+    // A file chosen later wins, even when an earlier one finishes loading last.
+    const openToken = ++state.openToken;
+    const replaced = () => openToken !== state.openToken;
     showToast(t("file.opening"), false, 30000);
     try {
       const buffer = await file.arrayBuffer();
@@ -829,33 +957,10 @@
         if (!isZip && !isCompound) throw new Error("not a HanCell workbook");
       }
       await yieldToUi();
-      let workbook;
-      if (["csv", "tsv", "txt"].includes(ext)) {
-        const contents = window.CsvText.decodeCsv(buffer).replace(/^\uFEFF/, "");
-        const delimiter = window.CsvText.detectDelimiter(contents, ext);
-        const reader = window.CsvText.openReader(contents, delimiter, {
-          maxRows: MAX_TEXT_ROWS,
-          maxCols: MAX_COLS,
-        });
-        let step;
-        do {
-          step = reader.read(20000);
-          if (!step.done) await yieldToUi();
-        } while (!step.done);
-        const parsed = reader.result();
-        const shownRows = Math.max(parsed.rows.length, 1);
-        const shownCols = Math.max(Math.min(parsed.cols, MAX_COLS), 1);
-        workbook = {
-          SheetNames: ["Sheet1"],
-          Sheets: {
-            Sheet1: {
-              "!ref": `A1:${columnName(shownCols - 1)}${shownRows}`,
-              "!text": parsed,
-            },
-          },
-        };
-      } else {
-        workbook = await parseInWorker(buffer, {
+      const isText = TEXT_EXTENSIONS.includes(ext);
+      const workbook = isText
+        ? await readTextWorkbook(buffer, ext, textOptions)
+        : await parseInWorker(buffer, {
           type: "array",
           cellFormula: true,
           cellText: true,
@@ -865,10 +970,10 @@
           cellStyles: true,
           bookFiles: ["xlsx", "xlsm", "cell", "xls"].includes(ext),
         }, ext);
-      }
       if (!workbook.SheetNames || workbook.SheetNames.length === 0)
         throw new Error("no sheets");
       await yieldToUi();
+      if (replaced()) return;
       state.objectUrls.forEach((url) => URL.revokeObjectURL(url));
       state.objectsBySheet = [];
       state.objectUrls = [];
@@ -890,50 +995,48 @@
       state.searchIndex = workbook.SheetNames.map(() => undefined);
       state.revealHiddenBySheet = [];
       state.showFormulasBySheet = [];
+      cancelCalculation();
       state.calculate = false;
       state.calc = null;
       state.extension = ext;
+      state.textOptions = textOptions;
       const recall = window.SessionStore.recall(file);
-      const recalledSheet = recall?.sheet
-        ? workbook.SheetNames.indexOf(recall.sheet)
-        : 0;
+      const recalledSheet = recall?.sheet ? workbook.SheetNames.indexOf(recall.sheet) : -1;
       state.viewQuery = recall?.viewQuery || "";
       state.zoom = ZOOMS.includes(recall?.zoom) ? recall.zoom : 1;
       updateZoomControls();
       $("viewFilter").value = state.viewQuery;
       state.file = file;
-      if (file.sheetviewPath) state.file.sheetviewPath = file.sheetviewPath;
       state.workbook = workbook;
-      state.activeIndex = recalledSheet >= 0 ? recalledSheet : 0;
+      state.activeIndex = recalledSheet >= 0 ? recalledSheet : defaultSheetIndex(workbook);
       $("fileName").textContent = file.name;
-      document.querySelector(".file-icon").textContent = [
-        "csv",
-        "tsv",
-        "txt",
-      ].includes(ext)
-        ? "C"
-        : ext === "cell"
-          ? "H"
-          : "X";
+      document.querySelector(".file-icon").textContent =
+        isText ? "C" : ext === "cell" ? "H" : "X";
       updateFileMeta();
+      updateFileControls();
       $("fileName").title = file.name;
+      document.title = `${file.name} — Sheetview`;
+      tauriInvoke?.("set_window_title", { name: file.name }).catch((error) =>
+        console.warn("Could not set the window title:", error));
       elements.empty.classList.add("hidden");
       elements.viewer.classList.remove("hidden");
       activateSheet(state.activeIndex);
       elements.toast.classList.add("hidden");
-      const openToken = ++state.openToken;
-      await loadWorkbookExtras(workbook, ext);
-      if (openToken !== state.openToken || state.workbook !== workbook) return;
-      activateSheet(state.activeIndex, { preserveSearch: true });
-      rememberView();
       renderRecentFiles();
+      if (isText || !(await loadWorkbookExtras(workbook, ext))) return;
+      const view = captureView();
+      activateSheet(state.activeIndex, { preserveSearch: true });
+      restoreView(view);
     } catch (error) {
+      if (replaced()) return;
       console.error("Failed to open file:", error);
-      if (ext === "cell") showToast(t("file.cellFail"), true, 11000);
+      if (/password|encrypt/i.test(error?.message || "")) showToast(t("file.password"), true, 11000);
+      else if (ext === "cell") showToast(t("file.cellFail"), true, 11000);
       else showToast(t("file.failDetail"), true, 7000);
     }
   }
 
+  // Resolves to false when another file was opened in the meantime.
   async function loadWorkbookExtras(workbook, ext) {
     let objects = { sheets: [], urls: [] };
     if (["xlsx", "xlsm", "cell"].includes(ext)) {
@@ -951,6 +1054,10 @@
         console.warn("Failed to read workbook formatting:", error);
       }
     }
+    if (state.workbook !== workbook) {
+      objects.urls.forEach((url) => URL.revokeObjectURL(url));
+      return false;
+    }
     state.objectsBySheet = objects.sheets;
     state.objectUrls = objects.urls;
     state.stylesBySheet = cellStyles?.sheets || [];
@@ -966,6 +1073,7 @@
     state.pivotsBySheet = window.CellStyles.pivots?.(workbook) || [];
     state.sheetVisibility = window.CellStyles.sheetStates?.(workbook) || [];
     state.validationsBySheet = window.CellStyles.validations?.(workbook) || [];
+    return true;
   }
 
   function sheetCellText(r, c) {
@@ -984,6 +1092,15 @@
       : t("filter.title");
   }
 
+  function refreshViewFilter() {
+    applyViewFilter();
+    applyHiddenBases();
+    applyFreezeLayout(state.freeze);
+    renderGridStructure();
+    renderRows();
+    updateDimensionText();
+  }
+
   function rememberView() {
     if (!state.file || !state.workbook) return;
     window.SessionStore.remember(state.file, {
@@ -997,6 +1114,7 @@
   function renderRecentFiles() {
     const host = $("recentList");
     const wrap = $("recentFiles");
+    if (state.workbook) return;
     const entries = window.SessionStore.list();
     wrap.classList.toggle("hidden", entries.length === 0);
     host.replaceChildren();
@@ -1021,6 +1139,15 @@
     if (!state.file || !state.workbook) return;
     $("fileMeta").textContent =
       `${formatBytes(state.file.size)} · ${countLabel(state.workbook.SheetNames.length, "sheet")} · ${state.extension === "cell" ? t("file.meta.cell") : t("file.meta.readonly")}`;
+  }
+
+  // Controls that depend on the kind of file and on how it was opened.
+  function updateFileControls() {
+    const isText = TEXT_EXTENSIONS.includes(state.extension);
+    $("textOptions").classList.toggle("hidden", !isText);
+    $("textEncoding").value = state.textOptions.encoding || "";
+    $("textDelimiter").value = state.textOptions.delimiter || "";
+    $("reloadButton").classList.toggle("hidden", !tauriInvoke || !state.file?.sheetviewPath);
   }
 
   function activateSheet(index, options = {}) {
@@ -1148,6 +1275,7 @@
     state.selectionAnchor = { ...origin };
     state.selectionScope = "cells";
     if (!options.preserveSearch) {
+      cancelSearch();
       state.matches = [];
       state.matchIndex = -1;
       state.query = "";
@@ -1156,7 +1284,6 @@
       elements.searchCount.title = "";
       state.searchTruncated = false;
     }
-    $("sheetName").textContent = name;
     updateDimensionText();
     $("footerCount").textContent = state.filledCellCount
       ? `${countLabel(state.valueCellCount, "value")} · ${countLabel(state.filledCellCount, "filled")}`
@@ -1164,7 +1291,7 @@
     renderSheetObjects();
     renderTabs();
     renderGridStructure();
-    elements.gridViewport.scrollTop = 0;
+    setContentTop(0);
     elements.gridViewport.scrollLeft = 0;
     updateSelectionBar();
     updateFreezeButton();
@@ -1325,6 +1452,7 @@
         tab.append(document.createTextNode(" "), mark);
       }
       tab.setAttribute("aria-selected", String(index === state.activeIndex));
+      tab.tabIndex = index === state.activeIndex ? 0 : -1;
       tab.addEventListener("click", () => {
         if (index !== state.activeIndex) activateSheet(index, { preserveSearch: true });
       });
@@ -1333,13 +1461,14 @@
   }
 
   function renderGridStructure() {
+    const top = contentTop();
     elements.gridInner.replaceChildren();
     elements.gridInner.style.setProperty("--row-height", `${headerHeight()}px`);
     elements.gridInner.style.setProperty("--grid-zoom", String(state.zoom));
     elements.gridInner.style.setProperty("--cell-padding", state.compactGrid ? "2px" : "10px");
     elements.gridInner.style.setProperty("--cell-vertical-padding", state.compactGrid ? "2px" : "6px");
     elements.gridInner.style.width = `${gridWidth()}px`;
-    elements.gridInner.style.height = `${gridHeight()}px`;
+    updateScrollScale();
     const header = document.createElement("div");
     header.className = "grid-header";
     header.style.width = `${gridWidth()}px`;
@@ -1353,6 +1482,7 @@
     });
     header.append(corner);
     elements.gridInner.append(header);
+    setContentTop(top);
   }
 
   function renderColumnHeader() {
@@ -1710,6 +1840,8 @@
     return graphic;
   }
 
+  // Drawings are placed for the whole sheet once and rebuilt only when the
+  // layout changes, not on every scroll.
   function renderGridObjects() {
     let host = elements.gridInner.querySelector(":scope > .grid-objects");
     if (!host) {
@@ -1717,6 +1849,9 @@
       host.className = "grid-objects";
       elements.gridInner.append(host);
     }
+    host.style.top = `${-scrollShift}px`;
+    if (host.dataset.layout === String(state.layoutVersion)) return;
+    host.dataset.layout = String(state.layoutVersion);
     host.replaceChildren();
     const objects = state.objectsBySheet[state.activeIndex];
     if (!objects) return;
@@ -1756,22 +1891,30 @@
     }
   }
 
+  let matchCache = { matches: null, sheet: -1, addresses: new Set() };
+
+  function activeMatchSet() {
+    if (matchCache.matches !== state.matches || matchCache.sheet !== state.activeIndex) {
+      const addresses = new Set();
+      for (const entry of state.matches)
+        if (entry.sheet === state.activeIndex) addresses.add(entry.address);
+      matchCache = { matches: state.matches, sheet: state.activeIndex, addresses };
+    }
+    return matchCache.addresses;
+  }
+
   function renderRows() {
     renderColumnHeader();
     elements.gridInner
       .querySelectorAll(":scope > .freeze-strip, :scope > .grid-merge")
       .forEach((row) => row.remove());
     const viewport = elements.gridViewport;
-    const first = Math.max(0, rowAtOffset(viewport.scrollTop) - 8);
+    const first = Math.max(0, rowAtOffset(contentTop()) - 8);
     const last = Math.min(
       state.rowCount,
-      rowAtOffset(viewport.scrollTop + viewport.clientHeight) + 9,
+      rowAtOffset(contentTop() + viewport.clientHeight) + 9,
     );
-    const matchSet = new Set(
-      state.matches
-        .filter((entry) => entry.sheet === state.activeIndex)
-        .map((entry) => entry.address),
-    );
+    const matchSet = activeMatchSet();
     const bounds = selectionBounds();
     const merges = state.sheet["!merges"] || [];
     const fragment = document.createDocumentFragment();
@@ -1811,12 +1954,12 @@
     for (const r of wanted) {
       const row = existing.get(r);
       if (row && row.dataset.key === key) {
-        row.style.top = `${state.rowOffsets[r]}px`;
+        row.style.top = `${state.rowOffsets[r] - scrollShift}px`;
         paintSearchHits(row, r, matchSet);
         continue;
       }
       row?.remove();
-      const built = buildGridRow(r, state.rowOffsets[r], matchSet, bounds, covered);
+      const built = buildGridRow(r, state.rowOffsets[r] - scrollShift, matchSet, bounds, covered);
       built.dataset.key = key;
       fragment.append(built);
     }
@@ -1824,7 +1967,7 @@
     const mergeHost = document.createDocumentFragment();
     renderMergeRange(mergeHost, merges.filter((merge) =>
       !(state.freeze.rows && merge.s.r >= state.freeze.rowStart && merge.e.r < freezeEnd) &&
-      merge.e.r >= first && merge.s.r < last), matchSet, bounds, first, last, 0, false);
+      merge.e.r >= first && merge.s.r < last), matchSet, bounds, first, last, scrollShift, false);
     elements.gridInner.append(mergeHost);
     renderGridObjects();
     positionFreezeStrip();
@@ -1871,7 +2014,10 @@
     return value.toLocaleString(locale, { maximumFractionDigits: 6 });
   }
 
+  let statsTimer = 0;
+
   function updateSelectionStats() {
+    clearTimeout(statsTimer);
     const container = $("selectionStats");
     const bounds = selectionBounds();
     const span = (bounds.lastRow - bounds.firstRow + 1) *
@@ -1882,26 +2028,44 @@
       container.title = "";
       return;
     }
+    const cost = state.sheet["!text"] ? span : state.statCells.length;
+    if (cost > IMMEDIATE_STAT_CELLS) statsTimer = setTimeout(showSelectionStats, 120);
+    else showSelectionStats();
+  }
+
+  function showSelectionStats() {
+    const container = $("selectionStats");
+    const bounds = selectionBounds();
     let count = 0;
     let numeric = 0;
     let sum = 0;
+    let min = Infinity;
+    let max = -Infinity;
+    const addNumber = (number) => {
+      numeric++;
+      sum += number;
+      if (number < min) min = number;
+      if (number > max) max = number;
+    };
     const text = state.sheet["!text"];
     if (text) {
       for (let r = bounds.firstRow; r <= bounds.lastRow; r++) {
         const row = text.rows[r];
         if (!row) continue;
         const last = Math.min(bounds.lastCol, row.length - 1);
-        for (let c = bounds.firstCol; c <= last; c++) if (row[c]) count++;
+        for (let c = bounds.firstCol; c <= last; c++) {
+          if (!row[c]) continue;
+          count++;
+          const number = window.CsvText.numericText(row[c]);
+          if (number != null) addNumber(number);
+        }
       }
     } else {
       for (const entry of state.statCells) {
         if (entry.r < bounds.firstRow || entry.r > bounds.lastRow ||
             entry.c < bounds.firstCol || entry.c > bounds.lastCol) continue;
         count++;
-        if (entry.number != null) {
-          numeric++;
-          sum += entry.number;
-        }
+        if (entry.number != null) addNumber(entry.number);
       }
     }
     const items = [];
@@ -1918,6 +2082,10 @@
       number.textContent = value;
       item.append(name, " ", number);
       container.append(item);
+    }
+    if (numeric) {
+      items.push([t("stat.min"), formatStatNumber(min)]);
+      items.push([t("stat.max"), formatStatNumber(max)]);
     }
     container.title = items.map(([label, value]) => `${label} ${value}`).join(", ");
   }
@@ -2001,7 +2169,7 @@
       showToast(t("link.onlyWeb"), true);
       return;
     }
-    const invoke = window.__TAURI__?.core?.invoke;
+    const invoke = tauriInvoke;
     if (invoke) {
       try {
         await invoke("open_link", { url: href });
@@ -2165,6 +2333,7 @@
       state.validationsBySheet[state.activeIndex],
       state.selected.r,
       state.selected.c,
+      window.SheetviewI18n.language(),
     ) || "";
     const validationLabel = $("cellValidation");
     validationLabel.textContent = validation;
@@ -2189,6 +2358,12 @@
     const parts = [];
     if (rows) parts.push(countLabel(rows, "hiddenRow"));
     if (cols) parts.push(countLabel(cols, "hiddenColumn"));
+    if (state.viewQuery) {
+      let shown = 0;
+      const total = Math.min(state.rowCount, state.actualRows);
+      for (let r = 0; r < total; r++) if (!state.viewHiddenRows[r]) shown++;
+      parts.push(t("filter.shownRows", { rows: countLabel(shown, "row") }));
+    }
     const suffix = parts.length ? ` · ${parts.join(", ")}` : "";
     $("dimensionText").textContent =
       `${countLabel(state.actualRows, "row")} × ${countLabel(state.actualCols, "column")}${suffix}`;
@@ -2224,13 +2399,14 @@
 
   function filterSummary() {
     const parts = [];
+    const korean = window.SheetviewI18n.language() === "ko";
     for (const span of state.filterSpans) {
       if (!span.summary) continue;
       let hides = false;
       eachFilterRow(span, (r) => {
         if (state.rowHidden[r]) hides = true;
       });
-      if (hides) parts.push(span.summary);
+      if (hides) parts.push((korean && span.summaryKo) || span.summary);
     }
     return parts.join("; ");
   }
@@ -2333,11 +2509,7 @@
     state.rowRenderKey++;
     updateFormulaButton();
     rebuildStats();
-    if (state.viewQuery) {
-      applyViewFilter();
-      applyHiddenBases();
-      applyFreezeLayout(state.freeze);
-    }
+    if (state.viewQuery) refreshViewFilter();
     updateSelectionStats();
     if (state.query) runSearch();
     else renderRows();
@@ -2355,16 +2527,32 @@
     button.setAttribute("aria-pressed", String(on));
   }
 
-  function toggleCalculate() {
+  let calcRun = 0;
+  let calcBusy = false;
+
+  function cancelCalculation() {
+    calcRun++;
+    calcBusy = false;
+  }
+
+  async function toggleCalculate() {
     if (!state.workbook) return;
+    if (calcBusy) {
+      cancelCalculation();
+      updateCalcButton();
+      return;
+    }
     if (!state.calculate) {
       if (!activeSheetHasFormulas()) {
         showToast(t("calc.none"));
         return;
       }
-      state.calculate = true;
       ensureCalc();
-      warmActiveFormulas();
+      const run = ++calcRun;
+      calcBusy = true;
+      if (!(await warmActiveFormulas(run))) return;
+      calcBusy = false;
+      state.calculate = true;
       if (state.calc && state.calc.fallbackCount() > 0) showToast(t("calc.partial"));
     } else {
       state.calculate = false;
@@ -2373,11 +2561,7 @@
     state.rowRenderKey++;
     updateCalcButton();
     rebuildStats();
-    if (state.viewQuery) {
-      applyViewFilter();
-      applyHiddenBases();
-      applyFreezeLayout(state.freeze);
-    }
+    if (state.viewQuery) refreshViewFilter();
     updateSelectionStats();
     if (state.query) runSearch();
     else {
@@ -2519,6 +2703,7 @@
 
   function applyColumnWidth(c, width) {
     state.rowRenderKey++;
+    state.layoutVersion++;
     const base = unzoomSize(width, MIN_COL_WIDTH, MAX_COL_WIDTH);
     if (state.naturalColumnWidths.length > c) state.naturalColumnWidths[c] = base;
     state.baseColumnWidths[c] = base;
@@ -2586,16 +2771,17 @@
     const next = zoomSize(base);
     const change = next - state.rowHeights[r];
     if (!change) return;
+    state.layoutVersion++;
     state.rowHeights[r] = next;
     if (state.naturalRowHeights.length > r) state.naturalRowHeights[r] = base;
     state.baseRowHeights[r] = base;
     for (let i = r + 1; i < state.rowOffsets.length; i++)
       state.rowOffsets[i] += change;
-    elements.gridInner.style.height = `${gridHeight()}px`;
+    updateScrollScale();
     for (const row of elements.gridInner.querySelectorAll(".grid-row")) {
       if (row.closest(".freeze-strip")) continue;
       const index = Number(row.dataset.row);
-      if (index >= r) row.style.top = `${state.rowOffsets[index]}px`;
+      if (index >= r) row.style.top = `${state.rowOffsets[index] - scrollShift}px`;
       if (index === r) row.style.setProperty("--row-height", `${next}px`);
     }
     layoutFreezeStrip();
@@ -2645,7 +2831,7 @@
   async function exportSheet() {
     if (!state.sheet) return;
     const defaultName = exportFileName();
-    const invoke = window.__TAURI__?.core?.invoke;
+    const invoke = tauriInvoke;
     let started = false;
     try {
       if (invoke) {
@@ -2653,40 +2839,18 @@
         if (!started) return;
       }
       const chunks = [];
-      const rowLimit = Math.min(state.rowCount, Math.max(state.actualRows, 1));
-      const colLimit = Math.min(state.colCount, Math.max(state.actualCols, 1));
-      let lines = [];
-      let pendingBlank = [];
-      let wrote = false;
-      const flush = async () => {
-        if (!lines.length) return;
-        const chunk = `${wrote ? "" : "\uFEFF"}${lines.join("")}`;
-        wrote = true;
-        lines = [];
+      const parts = window.CsvText.csvChunks({
+        rowLimit: Math.min(state.rowCount, Math.max(state.actualRows, 1)),
+        colLimit: Math.min(state.colCount, Math.max(state.actualCols, 1)),
+        hiddenRow: (r) => state.rowHeights[r] === 0,
+        hiddenCol: (c) => state.columnWidths[c] === 0,
+        cellAt: sheetCellText,
+      });
+      for (const chunk of parts) {
         if (invoke) await invoke("write_text_export", { chunk });
         else chunks.push(chunk);
         await yieldToUi();
-      };
-      for (let r = 0; r < rowLimit; r += 1) {
-        if (state.rowHeights[r] === 0) continue;
-        const values = [];
-        let last = -1;
-        for (let c = 0; c < colLimit; c += 1) {
-          if (state.columnWidths[c] === 0) continue;
-          const text = sheetCellText(r, c);
-          values.push(window.CsvText.csvField(text));
-          if (text) last = values.length;
-        }
-        const line = `${last >= 0 ? values.slice(0, last).join(",") : ""}\r\n`;
-        if (last < 0) {
-          pendingBlank.push(line);
-          continue;
-        }
-        lines.push(...pendingBlank, line);
-        pendingBlank = [];
-        if (lines.length >= 2000) await flush();
       }
-      await flush();
       if (invoke) {
         await invoke("finish_text_export");
         showToast(t("export.done"));
@@ -2707,7 +2871,7 @@
         try {
           await invoke("cancel_text_export");
         } catch {
-          // The partial file is removed on the next export.
+          // The unfinished copy is removed on the next export.
         }
       }
       showToast(t("export.fail"), true);
@@ -2839,7 +3003,7 @@
       return null;
     let r = frozenRowAt(point.y);
     if (r < 0) {
-      const gridY = viewport.scrollTop + point.y;
+      const gridY = contentTop() + point.y;
       if (gridY < header || gridY >= gridHeight()) return null;
       r = rowAtOffset(gridY);
       if (state.rowHeights[r] === 0 || isFrozenRow(r)) return null;
@@ -2870,7 +3034,7 @@
     const point = viewportPoint(0, clientY);
     const frozen = frozenRowAt(point.y);
     if (frozen >= 0) return frozen;
-    const gridY = elements.gridViewport.scrollTop + point.y;
+    const gridY = contentTop() + point.y;
     let r = Math.max(0, Math.min(state.rowCount - 1, rowAtOffset(gridY)));
     while (r < state.rowCount - 1 && state.rowHeights[r] === 0) r++;
     return r;
@@ -2968,27 +3132,46 @@
 
   let searchTimer = 0;
   let searchDirty = false;
+  let searchToken = 0;
+  let searchRun = null;
 
-  async function runSearch({ jump = true } = {}) {
-    if (!state.workbook) return;
+  function cancelSearch() {
+    clearTimeout(searchTimer);
+    searchDirty = false;
+    searchToken++;
+    searchRun = null;
+  }
+
+  function runSearch(options) {
+    cancelSearch();
+    const run = performSearch(searchToken, options).catch((error) =>
+      console.error("Search failed:", error));
+    searchRun = run;
+    return run;
+  }
+
+  async function performSearch(token, { jump = true } = {}) {
+    const workbook = state.workbook;
+    if (!workbook) return;
     readSearchSettings();
     const raw = elements.search.value.trim();
-    state.query = state.searchMatchCase ? raw : raw.toLocaleLowerCase();
-    state.matchIndex = -1;
-    if (!state.query) {
-      state.matches = [];
-      state.searchTruncated = false;
-    } else {
-      const count = state.searchThisSheet ? 1 : state.workbook.SheetNames.length;
+    const query = state.searchMatchCase ? raw : raw.toLocaleLowerCase();
+    if (query) {
+      const count = state.searchThisSheet ? 1 : workbook.SheetNames.length;
+      const start = state.activeIndex;
       for (let offset = 0; offset < count; offset += 1) {
-        const sheetIndex = state.searchThisSheet
-          ? state.activeIndex
-          : (state.activeIndex + offset) % state.workbook.SheetNames.length;
+        const sheetIndex = (start + offset) % workbook.SheetNames.length;
+        if (state.searchIndex[sheetIndex] === undefined)
+          elements.searchCount.textContent = t("search.working");
         await ensureSearchIndex(sheetIndex);
+        // A later keystroke or another file has replaced this search.
+        if (token !== searchToken || state.workbook !== workbook) return;
       }
-      if (!state.workbook) return;
-      state.matches = collectMatches(state.query);
     }
+    state.query = query;
+    state.matchIndex = -1;
+    state.searchTruncated = false;
+    state.matches = query ? collectMatches(query) : [];
     updateSearchCount();
     // A partial query must not pull the view onto another sheet. Next, Enter,
     // and F3 open a match that is not on this sheet.
@@ -2997,19 +3180,16 @@
   }
 
   function scheduleSearch() {
+    cancelSearch();
     searchDirty = true;
-    clearTimeout(searchTimer);
-    searchTimer = setTimeout(() => {
-      searchDirty = false;
-      runSearch();
-    }, 160);
+    searchTimer = setTimeout(() => runSearch(), 160);
   }
 
-  function flushSearch() {
-    if (!searchDirty) return;
-    clearTimeout(searchTimer);
-    searchDirty = false;
-    runSearch({ jump: false });
+  // Next, Enter, and F3 wait for the text that was just typed.
+  async function stepMatch(direction) {
+    if (searchDirty) runSearch({ jump: false });
+    await searchRun;
+    moveMatch(direction);
   }
 
   function moveMatch(direction) {
@@ -3027,7 +3207,7 @@
   }
 
   async function openRecent(entry) {
-    const invoke = window.__TAURI__?.core?.invoke;
+    const invoke = tauriInvoke;
     if (entry?.path && invoke) {
       try {
         const bytes = await invoke("read_recent_file", { path: entry.path });
@@ -3043,8 +3223,32 @@
     openPicker();
   }
 
+  async function reloadFile() {
+    const path = state.file?.sheetviewPath;
+    if (!path) return;
+    try {
+      const bytes = await tauriInvoke("read_recent_file", { path });
+      const file = new File([new Uint8Array(bytes)], state.file.name);
+      file.sheetviewPath = path;
+      await openFile(file, state.textOptions);
+    } catch (error) {
+      console.error("Could not reload the file:", error);
+      showToast(t("file.reloadFail"), true);
+    }
+  }
+
+  async function clearRecentFiles() {
+    window.SessionStore.clear();
+    renderRecentFiles();
+    try {
+      await tauriInvoke?.("clear_recent_files");
+    } catch (error) {
+      console.error("Could not clear the recent files:", error);
+    }
+  }
+
   async function openPicker() {
-    const invoke = window.__TAURI__?.core?.invoke;
+    const invoke = tauriInvoke;
     if (invoke) {
       try {
         const picked = await invoke("pick_spreadsheet");
@@ -3065,6 +3269,14 @@
   $("emptyOpenButton").addEventListener("click", openPicker);
   $("newFileButton").addEventListener("click", openPicker);
   $("dropCard").addEventListener("click", openPicker);
+  $("reloadButton").addEventListener("click", reloadFile);
+  $("recentClear").addEventListener("click", clearRecentFiles);
+  for (const id of ["textEncoding", "textDelimiter"]) {
+    $(id).addEventListener("change", () => openFile(state.file, {
+      encoding: $("textEncoding").value,
+      delimiter: $("textDelimiter").value,
+    }));
+  }
   $("dropCard").addEventListener("keydown", (event) => {
     if (event.key === "Enter" || event.key === " ") {
       event.preventDefault();
@@ -3077,12 +3289,17 @@
   });
   elements.gridViewport.addEventListener("scroll", () => {
     hideCellNote(true);
+    followScroll();
     positionFreezeStrip();
     positionFrozenMerges();
     scheduleRender();
   });
   window.addEventListener("resize", () => {
-    if (state.sheet) scheduleRender();
+    if (!state.sheet) return;
+    const top = contentTop();
+    updateScrollScale();
+    setContentTop(top);
+    scheduleRender();
   });
   elements.gridViewport.addEventListener("wheel", (event) => {
     if (!event.ctrlKey || !state.sheet) return;
@@ -3251,8 +3468,47 @@
     return { r, c };
   }
 
+  // Moves one screen up or down and lands on a visible row.
+  function pageMove(direction, extend) {
+    const page = Math.max(
+      state.rowHeight,
+      elements.gridViewport.clientHeight - state.rowOffsets[0] - frozenRowHeight(),
+    );
+    const from = state.selected.r;
+    let r = rowAtOffset(state.rowOffsets[from] + direction * page);
+    r = Math.max(0, Math.min(state.rowCount - 1, r));
+    while (r !== from && state.rowHeights[r] === 0) r -= direction;
+    if (r === from) r = stepVisible(from, state.selected.c, direction, 0)?.r ?? from;
+    setContentTop(contentTop() + direction * page);
+    selectCell(r, state.selected.c, true, extend);
+  }
+
+  function stepSheet(direction) {
+    const next = state.activeIndex + direction;
+    if (next < 0 || next >= state.workbook.SheetNames.length) return;
+    activateSheet(next, { preserveSearch: true });
+  }
+
+  elements.tabs.addEventListener("keydown", (event) => {
+    const last = state.workbook.SheetNames.length - 1;
+    const target = {
+      ArrowLeft: Math.max(0, state.activeIndex - 1),
+      ArrowRight: Math.min(last, state.activeIndex + 1),
+      Home: 0,
+      End: last,
+    }[event.key];
+    if (target === undefined) return;
+    event.preventDefault();
+    if (target !== state.activeIndex) activateSheet(target, { preserveSearch: true });
+    elements.tabs.querySelector('[aria-selected="true"]')?.focus();
+  });
   elements.gridViewport.addEventListener("keydown", (event) => {
     if (!state.sheet || event.altKey) return;
+    if ((event.key === "PageUp" || event.key === "PageDown") && !event.ctrlKey && !event.metaKey) {
+      event.preventDefault();
+      pageMove(event.key === "PageUp" ? -1 : 1, event.shiftKey);
+      return;
+    }
     const moves = {
       ArrowUp: [-1, 0],
       ArrowDown: [1, 0],
@@ -3296,10 +3552,28 @@
   document.addEventListener("keydown", (event) => {
     if ($("gotoDialog").open) return;
     if (event.key === "Escape") hideCellNote(true);
-    if (!state.sheet || event.altKey) return;
+    if (event.altKey) return;
+    const command = event.ctrlKey || event.metaKey;
+    if (command && !event.shiftKey && event.key.toLowerCase() === "o") {
+      event.preventDefault();
+      openPicker();
+      return;
+    }
+    if (!state.sheet) return;
+    // Refreshing the app window would close the file, so read it again instead.
+    if (tauriInvoke && (event.key === "F5" || (command && event.key.toLowerCase() === "r"))) {
+      event.preventDefault();
+      reloadFile();
+      return;
+    }
+    if (command && (event.key === "PageUp" || event.key === "PageDown")) {
+      event.preventDefault();
+      stepSheet(event.key === "PageUp" ? -1 : 1);
+      return;
+    }
     if (event.key === "F3" && !event.ctrlKey && !event.metaKey) {
       event.preventDefault();
-      moveMatch(event.shiftKey ? -1 : 1);
+      stepMatch(event.shiftKey ? -1 : 1);
       return;
     }
     if (!(event.ctrlKey || event.metaKey)) return;
@@ -3329,6 +3603,11 @@
       setZoom(1);
       return;
     }
+    if (key === "p" && !event.shiftKey) {
+      event.preventDefault();
+      printView();
+      return;
+    }
     if (key === "f" && !event.shiftKey) {
       event.preventDefault();
       elements.search.focus();
@@ -3348,16 +3627,15 @@
   elements.search.addEventListener("keydown", (event) => {
     if (event.key === "Enter") {
       event.preventDefault();
-      flushSearch();
-      moveMatch(event.shiftKey ? -1 : 1);
+      stepMatch(event.shiftKey ? -1 : 1);
     }
     if (event.key === "Escape") {
       elements.search.value = "";
       runSearch();
     }
   });
-  $("searchPrev").addEventListener("click", () => moveMatch(-1));
-  $("searchNext").addEventListener("click", () => moveMatch(1));
+  $("searchPrev").addEventListener("click", () => stepMatch(-1));
+  $("searchNext").addEventListener("click", () => stepMatch(1));
   $("searchOptionsButton").addEventListener("click", () => {
     const panel = $("searchOptions");
     const open = panel.classList.toggle("hidden");
@@ -3422,7 +3700,7 @@
   });
 
   async function openStartupFile() {
-    const invoke = window.__TAURI__?.core?.invoke;
+    const invoke = tauriInvoke;
     if (!invoke) return;
     try {
       const name = await invoke("startup_file_name");
@@ -3440,7 +3718,7 @@
 
   let updateBusy = false;
   async function prepareUpdate(manual = false) {
-    const invoke = window.__TAURI__?.core?.invoke;
+    const invoke = tauriInvoke;
     if (!invoke || updateBusy) return;
     updateBusy = true;
     elements.updateCheck.disabled = true;
@@ -3466,7 +3744,7 @@
   }
 
   async function installUpdate() {
-    const invoke = window.__TAURI__?.core?.invoke;
+    const invoke = tauriInvoke;
     if (!invoke || updateBusy) return;
     updateBusy = true;
     elements.updateCheck.disabled = true;
@@ -3508,7 +3786,7 @@
     renderRows();
   }
 
-  if (window.__TAURI__?.core?.invoke) {
+  if (tauriInvoke) {
     elements.updateCheck.classList.remove("hidden");
     elements.updateCheck.addEventListener("click", () => prepareUpdate(true));
     elements.updateInstall.addEventListener("click", installUpdate);
@@ -3524,10 +3802,7 @@
     viewTimer = setTimeout(() => {
       if (!state.sheet) return;
       state.viewQuery = $("viewFilter").value.trim();
-      applyViewFilter();
-      applyHiddenBases();
-      applyFreezeLayout(state.freeze);
-      renderRows();
+      refreshViewFilter();
       rememberView();
     }, 160);
   });

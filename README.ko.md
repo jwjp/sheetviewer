@@ -49,7 +49,7 @@ Windows 설치 프로그램은 `.csv`, `.tsv`, `.xlsx`, `.xls`, `.xlsm`, `.xlsb`
 - 이번 세션에서만 저장된 수식을 계산합니다. 계산을 켜기 전에는 저장된 값이 보이고, 켠 상태는 기억하지 않습니다
 - 한국어 CSV 인코딩과 탭/세미콜론/파이프 구분자를 자동 판별하거나 직접 선택
 - 디스크에서 바뀐 파일을 다시 읽기 (Windows 앱에서 F5)
-- 웹 버전은 설치 없이, Windows 앱은 오프라인에서 사용 가능
+- 웹 버전은 설치 없이 쓰고, 한 번 방문한 뒤에는 오프라인에서도 사용 가능. Windows 앱도 제공
 - 앱 업데이트를 자동으로 내려받아 검증하고 앱 안에서 설치
 
 ## 제한과 동작
@@ -126,13 +126,11 @@ Tauri 업데이트 서명은 Windows 코드 서명과 별개입니다. 업데이
 
 ## 웹 배포
 
-`main` 브랜치의 `docs` 폴더가 GitHub Pages의 게시 소스입니다. `docs` 파일을 변경하여 푸시하면 GitHub Pages가 새 버전을 게시합니다.
+웹 버전에는 형식별 영문·국문 페이지, 사이트맵, 오프라인 사용이 더해집니다. 문구는 `site/pages.mjs`에 있고, `npm run site`가 `docs/`와 `site/`로 `dist/`를 만듭니다. `main`에 푸시하면 테스트를 거쳐 GitHub Pages에 배포합니다.
 
 ## 개발
 
 정적 HTML/CSS/JavaScript 화면과 Tauri 2 데스크톱 셸로 구성됩니다. 화면은 `docs/index.html`, 스타일은 `docs/style.css`, 파일 처리와 표 렌더링은 `docs/app.js`에 있습니다. 주소, 복사, 그룹, 필터, 피벗의 공통 계산은 `docs/sheet-logic.js`에 있습니다. 수식은 `docs/formula-parser.js`가 읽고 `docs/formula-calc.js`가 계산하며, 함수는 `docs/formula-functions.js`에 있습니다. 암호 해제는 `unlock/`에 있고, 고친 뒤 `npm run vendor`로 `docs/vendor/unlock.js`를 다시 만듭니다. Windows 앱 설정은 `src-tauri/tauri.conf.json`에 있습니다. 화면 변경 후 웹과 설치 앱을 모두 확인하세요.
-
-웹 버전에는 형식별 영문·국문 페이지, 사이트맵, 오프라인 사용이 더해집니다. 문구는 `site/pages.mjs`에 있고, `npm run site`가 `docs/`와 `site/`로 `dist/`를 만듭니다. `main`에 푸시하면 테스트를 거쳐 배포합니다.
 
 코드 주석과 기본 문서는 영어로 작성하고, 한국어 번역은 해당 `.ko.md` 파일에 유지합니다.
 

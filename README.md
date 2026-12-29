@@ -49,7 +49,7 @@ We audited 95 valid `.cell` documents in a HanCell 2016 folder. Every document's
 - Calculate stored formulas for this session without changing the file. Saved values stay on screen until Calculate is turned on, and that choice is not remembered
 - Detect common CSV delimiters and Korean text encodings, or choose them by hand
 - Read a file again after it has changed on disk, with F5 in the Windows app
-- Use the web version without installing anything, or use the Windows app offline
+- Use the web version without installing anything, also offline after the first visit, or use the Windows app
 - Open a supported file from Windows Explorer with Sheetview
 - Download verified app updates automatically and install them from the app
 
@@ -127,13 +127,11 @@ Authenticode signing is separate from the updater signature. Store the PFX as ba
 
 ## Web deployment
 
-GitHub Pages serves the `docs` directory from `main`. Pushing changes to `docs` publishes a new web version.
+The web version adds a page for every format in English and Korean, a sitemap, and offline use. Its texts are in `site/pages.mjs`, and `npm run site` builds it from `docs/` and `site/` into `dist/`. A push to `main` runs the tests and deploys it to GitHub Pages.
 
 ## Development
 
 The interface uses static HTML, CSS, and JavaScript with a Tauri 2 desktop shell. `docs/index.html` defines the page, `docs/style.css` styles it, and `docs/app.js` handles file parsing and grid rendering. Shared address, copy, outline, filter, and pivot helpers live in `docs/sheet-logic.js`. `docs/formula-parser.js` reads formulas, `docs/formula-calc.js` evaluates them, and `docs/formula-functions.js` holds the worksheet functions. `unlock/` opens files with a password; run `npm run vendor` after changing it, which rebuilds `docs/vendor/unlock.js`. Windows app settings are in `src-tauri/tauri.conf.json`. Check both the web and installed app after changing the interface.
-
-The web version adds a page for every format in English and Korean, a sitemap, and offline use. Its texts are in `site/pages.mjs`, and `npm run site` builds it from `docs/` and `site/` into `dist/`. A push to `main` runs the tests and deploys it.
 
 Write code comments and primary documentation in English. Keep Korean translations in the corresponding `.ko.md` files.
 

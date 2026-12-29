@@ -1,4 +1,4 @@
-// Takes the password off a workbook. scripts/build-unlock.mjs bundles this file
+// Takes the password off a workbook. scripts/build-vendor.mjs bundles this file
 // into docs/vendor/unlock.js, which the page loads for protected files only.
 import { hasLockedParts, unlockOdf } from "./odf.mjs";
 import { unlockOffice } from "./office.mjs";

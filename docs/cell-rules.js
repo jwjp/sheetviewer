@@ -1,5 +1,5 @@
 // Conditional formats: decides which rule applies to a cell and what it changes.
-// cell-styles.js, legacy-styles.js, and binary-parts.js read the rules of the file formats.
+// cell-styles.js, xls-rules.js, and ods-parts.js read the rules of the file formats.
 // Loaded as a classic script in the browser and as CommonJS from node:test.
 //
 // A rule has a type, a priority, the ranges it covers, and, depending on the type:

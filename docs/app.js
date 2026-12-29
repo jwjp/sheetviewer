@@ -1189,7 +1189,7 @@
   // Resolves to false when another file was opened in the meantime.
   async function loadWorkbookExtras(workbook, ext) {
     let objects = { sheets: [], urls: [] };
-    if (["xlsx", "xlsm", "xlsb", "cell"].includes(ext)) {
+    if (["xlsx", "xlsm", "xlsb", "cell", "xls", "ods"].includes(ext)) {
       try {
         objects = window.CellObjects.extract(workbook);
       } catch (error) {
@@ -1566,8 +1566,12 @@
         caption.textContent = item.name || item.chartData.title || t("chart");
         card.append(caption);
       } else {
-        if (item.type === "text") appendTextRuns(card, item);
-        else {
+        if (item.type === "text") {
+          const text = document.createElement("div");
+          text.className = "sheet-object-text";
+          appendTextRuns(text, item);
+          card.append(text);
+        } else {
           const text = document.createElement("span");
           text.textContent = t("chart.missing", { name: item.name || t("chart") });
           card.append(text);
@@ -1970,15 +1974,24 @@
   function objectBox(item) {
     const originColumn = Math.min(item.col, state.colCount);
     const originRow = Math.min(item.row, state.rowCount);
-    const left = (state.columnOffsets[originColumn] ?? gridWidth()) + (item.colOff || 0) / EMU_PER_PIXEL;
-    const top = (state.rowOffsets[originRow] ?? gridHeight()) + (item.rowOff || 0) / EMU_PER_PIXEL;
+    // XLS files give a place inside a cell as a part of its size, and other files as a distance.
+    const across = (col, part) => {
+      const start = state.columnOffsets[col] ?? gridWidth();
+      return start + (part ? part * ((state.columnOffsets[col + 1] ?? gridWidth()) - start) : 0);
+    };
+    const down = (row, part) => {
+      const start = state.rowOffsets[row] ?? gridHeight();
+      return start + (part ? part * ((state.rowOffsets[row + 1] ?? gridHeight()) - start) : 0);
+    };
+    const left = across(originColumn, item.colPart) + (item.colOff || 0) / EMU_PER_PIXEL;
+    const top = down(originRow, item.rowPart) + (item.rowOff || 0) / EMU_PER_PIXEL;
     let right;
     let bottom;
     if (Number.isFinite(item.toCol) && Number.isFinite(item.toRow)) {
       const endColumn = Math.max(originColumn, Math.min(state.colCount, item.toCol));
       const endRow = Math.max(originRow, Math.min(state.rowCount, item.toRow));
-      right = (state.columnOffsets[endColumn] ?? gridWidth()) + (item.toColOff || 0) / EMU_PER_PIXEL;
-      bottom = (state.rowOffsets[endRow] ?? gridHeight()) + (item.toRowOff || 0) / EMU_PER_PIXEL;
+      right = across(endColumn, item.toColPart) + (item.toColOff || 0) / EMU_PER_PIXEL;
+      bottom = down(endRow, item.toRowPart) + (item.toRowOff || 0) / EMU_PER_PIXEL;
     } else if (item.extCx || item.extCy) {
       right = left + Math.max(item.extCx || 0, 24 * EMU_PER_PIXEL) / EMU_PER_PIXEL;
       bottom = top + Math.max(item.extCy || 0, 18 * EMU_PER_PIXEL) / EMU_PER_PIXEL;
@@ -1986,12 +1999,26 @@
       right = left + 180;
       bottom = top + 100;
     }
-    return {
-      left,
-      top,
-      width: Math.max(24, right - left),
-      height: Math.max(18, bottom - top),
-    };
+    const box = { left, top, width: Math.max(24, right - left), height: Math.max(18, bottom - top) };
+    if (!item.inner) return box;
+    const { x, y, w, h } = item.inner;
+    return { left: left + x * box.width, top: top + y * box.height, width: Math.max(8, w * box.width), height: Math.max(8, h * box.height) };
+  }
+
+  /** Shows only the part of a picture that the file keeps, by moving the rest out of its box. */
+  function cropPicture(picture, { left, right, top, bottom }) {
+    const [wide, high] = [1 - left - right, 1 - top - bottom];
+    if (wide < 0.02 || high < 0.02) return;
+    Object.assign(picture.style, {
+      position: "absolute", maxWidth: "none", objectFit: "fill", width: `${100 / wide}%`, height: `${100 / high}%`,
+      left: `${(-left / wide) * 100}%`, top: `${(-top / high) * 100}%`,
+    });
+  }
+
+  /** Whether text in this color would be lost on white, as the background of a shape is not drawn. */
+  function isPale(color) {
+    const [red, green, blue] = [1, 3, 5].map((at) => parseInt(color.slice(at, at + 2), 16));
+    return red * 0.299 + green * 0.587 + blue * 0.114 > 200;
   }
 
   function appendTextRuns(node, item) {
@@ -2004,7 +2031,7 @@
       const span = document.createElement("span");
       span.textContent = run.text;
       if (run.size) span.style.fontSize = `${run.size}px`;
-      if (run.color) span.style.color = run.color;
+      if (run.color && !isPale(run.color)) span.style.color = run.color;
       if (run.bold) span.style.fontWeight = "700";
       node.append(span);
     }
@@ -2046,6 +2073,7 @@
         const picture = document.createElement("img");
         picture.src = item.url;
         picture.alt = item.name || t("image.alt");
+        if (item.crop) cropPicture(picture, item.crop);
         node.append(picture);
       } else if (item.type === "text") {
         appendTextRuns(node, item);

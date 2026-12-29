@@ -3,7 +3,7 @@
 "use strict";
 
 self.importScripts("./vendor/xlsx.full.min.js", "./legacy-styles.js", "./binary-formula.js",
-  "./xls-rules.js", "./xlsb-parts.js", "./binary-sheet.js");
+  "./xls-rules.js", "./xls-objects.js", "./xlsb-parts.js", "./ods-parts.js", "./binary-sheet.js");
 
 function plainClone(value, seen = new WeakSet(), depth = 0) {
   if (value == null || typeof value === "number" || typeof value === "string" || typeof value === "boolean") {

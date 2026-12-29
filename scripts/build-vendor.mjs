@@ -1,5 +1,5 @@
-// Bundles unlock/ and the libraries it needs into docs/vendor/unlock.js.
-// The result is committed, because the page runs without a build. Run
+// Bundles unlock/ (with the libraries it needs) and metafile/ into docs/vendor/.
+// The results are committed, because the page runs without a build. Run
 // `npm run vendor` after a change here or an update of one of the libraries.
 import { build } from "esbuild";
 import { readFile, readdir, writeFile } from "node:fs/promises";
@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const root = join(import.meta.dirname, "..");
-const target = join(root, "docs/vendor/unlock.js");
+const vendor = (name) => join(root, "docs/vendor", name);
 
 async function licenses(inputs) {
   const names = Object.keys(inputs).map((path) => /node_modules\/((?:@[^/]+\/)?[^/]+)\/(?!.*node_modules)/.exec(path)?.[1]).filter(Boolean);
@@ -22,21 +22,31 @@ async function licenses(inputs) {
   return `${parts.join(`\n\n${"-".repeat(72)}\n\n`)}\n`.replaceAll("\r\n", "\n");
 }
 
-export async function contents() {
+async function bundle(entry, globalName, banner) {
   const { outputFiles, metafile } = await build({
-    entryPoints: [join(root, "unlock/index.mjs")],
+    entryPoints: [join(root, entry)],
     bundle: true,
     format: "iife",
-    globalName: "SheetUnlock",
+    globalName,
     minify: true,
     target: "es2022",
     legalComments: "eof",
     logLevel: "warning",
     write: false,
     metafile: true,
-    banner: { js: "/* Licenses: LICENSE.unlock.txt. Built by scripts/build-unlock.mjs. */" },
+    banner: { js: `/* ${banner}Built by scripts/build-vendor.mjs. */` },
   });
-  return { [target]: outputFiles[0].text, [join(root, "docs/vendor/LICENSE.unlock.txt")]: await licenses(metafile.inputs) };
+  return { text: outputFiles[0].text, inputs: metafile.inputs };
+}
+
+export async function contents() {
+  const unlock = await bundle("unlock/index.mjs", "SheetUnlock", "Licenses: LICENSE.unlock.txt. ");
+  const metafile = await bundle("metafile/index.mjs", "Metafile", "");
+  return {
+    [vendor("unlock.js")]: unlock.text,
+    [vendor("LICENSE.unlock.txt")]: await licenses(unlock.inputs),
+    [vendor("metafile.js")]: metafile.text,
+  };
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href)

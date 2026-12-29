@@ -184,9 +184,9 @@
 
   /**
    * The formatting of every sheet in a BIFF8 stream, by the place of its first record.
-   * `collectRules` reads the conditional formats, see xls-rules.js.
+   * `collect` reads the conditional formats and the objects, see xls-rules.js and xls-objects.js.
    */
-  function biffStyles(data, collectRules) {
+  function biffStyles(data, collect = {}) {
     const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
     const fonts = [];
     const formats = [];
@@ -198,7 +198,16 @@
     let depth = 0;
     const named = biffNames(view);
     let rules = null;
+    let objects = null;
+    const drawings = [];
+    let drawing = false;
+    const collected = [];
     const colorOf = (index) => (index < 8 ? PALETTE[index] : index === 65 ? "#ffffff" : palette[index - 8]) || null;
+    // A font in the form that the text of a shape needs.
+    const fontOf = (index) => {
+      const { style = {}, color } = fonts[index > 4 ? index - 1 : index] || {};
+      return { size: parseFloat(style.fontSize) || 0, bold: style.fontWeight === "700", color: (color < 64 && colorOf(color)) || "" };
+    };
     const finish = () => {
       styles = formats.map((at) => readFormat(view, at, fonts, colorOf));
       for (const [at, length] of exact) {
@@ -222,18 +231,25 @@
       if (op === 0x0809 && length >= 4) {
         if (!sheets.size && !styles && view.getUint16(at, true) !== 0x0600) return sheets;
         depth += 1;
-        if (depth === 1 && view.getUint16(at + 2, true) === 0x0010) {
+        const kind = depth === 1 ? view.getUint16(at + 2, true) : 0;
+        if (depth > 1) objects?.add(op, at, length);
+        else if (kind === 0x0020 || kind === 0x0010) {
           if (!styles) finish();
           sheet = { cells: new Map(), rows: new Map(), columns: [], base: styles[15] || {} };
           sheets.set(offset, sheet);
-          rules = collectRules?.(data, view, { ...named, colorOf });
+          rules = kind === 0x0010 ? collect.rules?.(data, view, { ...named, colorOf }) : null;
           if (rules) sheet.rules = rules.rules;
+          objects = (kind === 0x0010 ? collect.objects : collect.chart)?.(data, view, { ...named, fontOf });
+          if (objects) collected.push([sheet, objects]);
         }
       } else if (op === 0x000a) {
+        if (depth > 1) objects?.add(op, at, length);
         depth = Math.max(0, depth - 1);
-        if (!depth) sheet = null;
+        if (!depth) sheet = objects = null;
       } else if (!sheet) {
         named.add(op, at, length);
+        if (op === 0x00eb || (op === 0x003c && drawing)) drawings.push(data.subarray(at, at + length));
+        drawing = op === 0x00eb || (op === 0x003c && drawing);
         if (op === 0x0031) fonts.push(readFont(view, at, length));
         else if (op === 0x00e0 && length >= 20) formats.push(at);
         else if (op === 0x087d && length >= 20) exact.push([at, length]);
@@ -244,8 +260,9 @@
             palette[index] = hex(view.getUint8(place), view.getUint8(place + 1), view.getUint8(place + 2));
           }
         }
-      } else if (depth === 1) {
-        // Deeper records belong to a chart inside the sheet.
+      } else if (depth > 1) objects?.add(op, at, length);
+      else {
+        objects?.add(op, at, length);
         rules?.add(op, at, length);
         if (SINGLE.has(op) && length >= 6) put(view.getUint16(at, true), view.getUint16(at + 2, true), view.getUint16(at + 4, true));
         else if ((op === 0x00be || op === 0x00bd) && length >= 6) {
@@ -264,6 +281,9 @@
       }
       offset = at + length;
     }
+    const pictures = collected.length ? collect.pictures?.(drawings) || [] : [];
+    for (const [target, found] of collected) target.objects = found.finish(pictures);
+    sheets.pictures = pictures;
     return sheets;
   }
 
@@ -350,6 +370,8 @@
     const nodes = new Map();
     const defaults = new Map();
     const fonts = new Map();
+    // Conditional formats of LibreOffice use the name that people see.
+    const shown = new Map();
     for (const doc of [shared, content]) {
       for (const group of kids(doc?.documentElement)) {
         if (group.localName === "font-face-decls") {
@@ -358,7 +380,10 @@
           for (const node of kids(group)) {
             const family = node.getAttribute("style:family");
             if (node.localName === "default-style") defaults.set(family, node);
-            else if (node.localName === "style") nodes.set(`${family} ${node.getAttribute("style:name")}`, node);
+            else if (node.localName === "style") {
+              nodes.set(`${family} ${node.getAttribute("style:name")}`, node);
+              if (node.getAttribute("style:display-name")) shown.set(node.getAttribute("style:display-name"), node.getAttribute("style:name"));
+            }
           }
         }
       }
@@ -382,6 +407,15 @@
         }
         return done.get(name);
       },
+      /** Only what a style of a conditional format adds, without what every cell has. */
+      look(name) {
+        const style = {};
+        for (const node of chainOf("table-cell", nodes.has(`table-cell ${name}`) ? name : shown.get(name)))
+          if (node.localName === "style" && node.getAttribute("style:name") !== "Default") readOdsStyle(node, fonts, style);
+        delete style.byValue;
+        return style;
+      },
+      maps: (name) => chainOf("table-cell", name).flatMap((node) => kids(node).filter((child) => child.localName === "map")),
       property(family, name, property) {
         for (const node of chainOf(family, name).reverse())
           for (const part of kids(node)) if (part.getAttribute(property)) return part.getAttribute(property);
@@ -392,8 +426,11 @@
 
   const times = (node, name) => Math.max(1, Math.floor(Number(node.getAttribute(name))) || 1);
 
-  /** The formatting, column widths, and row heights of every table, up to a little past its values. */
-  function odsStyles(content, shared, ranges) {
+  /**
+   * The formatting, column widths, and row heights of every table, up to a little past its values.
+   * `rulesOf` reads the conditional formats, see ods-parts.js.
+   */
+  function odsStyles(content, shared, ranges, rulesOf) {
     const book = odsStyleBook(content, shared);
     const body = kids(content?.documentElement).find((node) => node.localName === "body");
     const tables = kids(kids(body).find((node) => node.localName === "spreadsheet")).filter((node) => node.localName === "table");
@@ -404,6 +441,7 @@
       const sheet = { cells: new Map(), rows: new Map(), columns: [], base: book.cell("Default"), widths: [], heights: [] };
       let r = 0;
       let c = 0;
+      const mapped = new Map();
       const readRow = (row) => {
         const count = Math.min(times(row, "table:number-rows-repeated"), lastRow - r);
         const own = row.getAttribute("table:default-cell-style-name");
@@ -417,7 +455,12 @@
           if (cell.localName !== "table-cell" && cell.localName !== "covered-table-cell") continue;
           const span = times(cell, "table:number-columns-repeated");
           const name = cell.getAttribute("table:style-name");
-          if (name) runs.push([col, Math.min(lastCol, col + span), book.cell(name)]);
+          if (name) {
+            runs.push([col, Math.min(lastCol, col + span), book.cell(name)]);
+            if (!mapped.has(name)) mapped.set(name, { maps: book.maps(name), ranges: [] });
+            const { maps, ranges: under } = mapped.get(name);
+            if (maps.length) under.push({ s: { r, c: col }, e: { r: r + count - 1, c: Math.min(lastCol, col + span) - 1 } });
+          }
           col += span;
           if (col >= lastCol) break;
         }
@@ -445,9 +488,10 @@
         }
       };
       walk(table);
+      sheet.rules = rulesOf?.(table, book.look, Array.from(mapped.values()).filter((entry) => entry.maps.length)) || [];
       return sheet;
     });
   }
 
-  return { biffStyles, odsStyles, exactColor, pattern, LINES };
+  return { biffStyles, odsStyles, odsStyleBook, exactColor, pattern, LINES };
 });

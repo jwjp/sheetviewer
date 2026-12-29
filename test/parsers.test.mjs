@@ -308,7 +308,7 @@ function marked(svg, tag) {
 }
 
 test("cached chart series draw bar, line, and pie charts", () => {
-  const many = Array.from({ length: 241 }, (_, index) => index + 1);
+  const many = Array.from({ length: 1001 }, (_, index) => index + 1);
   const items = chartBook([
     {
       name: "Columns",
@@ -507,14 +507,17 @@ test("cached chart series draw bar, line, and pie charts", () => {
   assert.deepEqual(data(items.Stored.chartData.series[0].values), [4]);
   assert.equal(CellObjects.chartSvg(items.Stored.chartData).includes("999"), false);
   assert.equal(items.Long.chartData.truncated, true);
-  assert.equal(items.Long.chartData.series[0].values.length, 240);
-  assert.equal(items.Long.chartData.series[0].values[239], 240);
+  assert.equal(items.Long.chartData.series[0].values.length, 1000);
+  assert.equal(items.Long.chartData.series[0].values[999], 1000);
   assert.match(CellObjects.chartSvg(items.Long.chartData), /Not every cached point is shown/);
+
+  assert.equal(items.Area.chartData.kind, "area");
+  assert.equal(marked(CellObjects.chartSvg(items.Area.chartData), "polygon").length, 1);
 
   assert.equal(items.Previewed.type, "image");
   assert.equal(items.Previewed.chart, true);
   assert.equal(items.Previewed.chartData, undefined);
-  for (const name of ["Negative", "EmptyPie", "NoCache", "Area"]) {
+  for (const name of ["Negative", "EmptyPie", "NoCache"]) {
     assert.equal(items[name].type, "chart");
     assert.equal(items[name].chartData, undefined);
   }

@@ -804,7 +804,13 @@ input:focus-visible,
   height: 115px;
   object-fit: contain;
 }
-.sheet-object-card span {
+.sheet-object-card > .sheet-object-text {
+  font-size: 13px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.sheet-object-card > span {
   font-size: 12px;
   line-height: 1.5;
   white-space: pre-wrap;

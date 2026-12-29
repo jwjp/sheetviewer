@@ -8,7 +8,10 @@
   const DRAWING = "http://schemas.openxmlformats.org/drawingml/2006/main";
   const CHART = "http://schemas.openxmlformats.org/drawingml/2006/chart";
   const decoder = new TextDecoder("utf-8");
-  const IMAGE_TYPES = new Set(["png", "jpg", "jpeg", "gif", "webp"]);
+  const IMAGE_TYPES = {
+    png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", bmp: "image/bmp", svg: "image/svg+xml",
+  };
+  const MAX_CELLS = 1000;
 
   function contents(files, name) {
     const data = files[name]?.content;
@@ -79,29 +82,110 @@
 
   function imageUrl(files, imagePath, urls, imageUrls) {
     const data = files[imagePath]?.content;
-    const extension = imagePath?.split(".").pop()?.toLowerCase();
-    if (!data || !IMAGE_TYPES.has(extension)) return "";
-    let url = imageUrls.get(imagePath);
-    if (!url) {
-      const mime = extension === "jpg" ? "image/jpeg" : `image/${extension}`;
-      const bytes = typeof data === "string" ? new TextEncoder().encode(data) : data;
-      url = URL.createObjectURL(new Blob([bytes], { type: mime }));
-      urls.push(url);
-      imageUrls.set(imagePath, url);
+    if (!data) return "";
+    const bytes = typeof data === "string" ? new TextEncoder().encode(data) : data;
+    return pictureUrl(bytes, imagePath.split(".").pop().toLowerCase(), imagePath, urls, imageUrls);
+  }
+
+  /** An address for a picture, or "" when it cannot be shown. `key` stands for the same picture again. */
+  function pictureUrl(data, extension, key, urls, imageUrls) {
+    if (imageUrls.has(key)) return imageUrls.get(key);
+    let type = IMAGE_TYPES[extension];
+    let bytes = data;
+    if (extension === "emf" || extension === "wmf") {
+      bytes = window.Metafile?.metafileToSvg(new Uint8Array(data));
+      type = IMAGE_TYPES.svg;
+    } else if (extension === "dib") {
+      bytes = window.Metafile?.bitmapFile(new Uint8Array(data));
+      type = IMAGE_TYPES.bmp;
     }
+    const url = bytes && type ? URL.createObjectURL(new Blob([bytes], { type })) : "";
+    if (url) urls.push(url);
+    imageUrls.set(key, url);
     return url;
   }
 
-  const MAX_POINTS = 240;
-  const MAX_SERIES = 8;
-  const COLORS = ["#2f7d8a", "#e07a3d", "#3d8b6e", "#d45d5d", "#6d7ea8", "#c49a3c", "#7d6b8a", "#5f8f4e"];
-  const PLOT_KIND = {
+  // ---- Numbers of a chart that are only in the cells ----
+
+  /** The cells that a reference such as 'Sales 1'!$B$2:$B$9 names, in order. */
+  function cellsOf(workbook, reference) {
+    const found = [];
+    const areas = /(?:'((?:[^']|'')+)'|([^'!(),\s]+))!\$?([A-Z]{1,3})\$?(\d+)(?::\$?([A-Z]{1,3})\$?(\d+))?/gi;
+    for (const [, quoted, plain, ...corners] of String(reference || "").matchAll(areas)) {
+      const sheet = workbook.Sheets[quoted?.replace(/''/g, "'") ?? plain];
+      if (!sheet) return [];
+      const [left, right] = [corners[0], corners[2] || corners[0]].map((name) => window.XLSX.utils.decode_col(name.toUpperCase()));
+      const [top, bottom] = [Number(corners[1]), Number(corners[3] || corners[1])];
+      for (let row = top; row <= bottom; row += 1)
+        for (let col = left; col <= right && found.length < MAX_CELLS; col += 1) found.push(sheet[window.XLSX.utils.encode_cell({ r: row - 1, c: col })]);
+    }
+    // Columns are often chosen further down than they are filled.
+    while (found.length && found.at(-1)?.v == null) found.pop();
+    return found;
+  }
+
+  const numberOf = (cell) => (typeof cell?.v === "number" && cell.t !== "e" ? cell.v : null);
+  const textOf = (cell) => (cell?.v == null ? "" : String(cell.w ?? cell.v).trim());
+
+  /** Fills in what a file does not repeat beside the chart, or repeats without its number format. */
+  function completeSeries(workbook, series, points) {
+    const refs = series.refs || {};
+    const numbers = (own, reference) => (own?.some((value) => value != null) ? own : cellsOf(workbook, reference).map(numberOf));
+    const names = series.categories || [];
+    const plain = !points && !names.some((value) => typeof value === "string" && value && !Number.isFinite(Number(value)));
+    const written = plain ? cellsOf(workbook, refs.categories).map(textOf) : [];
+    return {
+      ...series,
+      name: series.name || cellsOf(workbook, refs.name).map(textOf).filter(Boolean).join(" "),
+      values: numbers(series.values, refs.values),
+      categories: written.some(Boolean) ? written : names.map((value) => (value == null ? "" : String(value))),
+      xs: points ? numbers(series.xs, refs.categories) : [],
+      sizes: points ? numbers(series.sizes, refs.sizes) : [],
+    };
+  }
+
+  function chartData(workbook, { plots, title = "", categoryTitle, valueTitle }) {
+    const complete = plots.map((plot) => ({
+      ...plot,
+      series: plot.series.map((series) => completeSeries(workbook, series, plot.kind === "scatter" || plot.kind === "bubble")),
+    }));
+    return window.ChartView.model(complete, { title, categoryTitle, valueTitle });
+  }
+
+  /** What legacy formats hold, see xls-objects.js and ods-objects.js. */
+  function legacyItems(workbook, drawings, urls, imageUrls) {
+    let plain = drawings.plain || 0;
+    const items = drawings.items.flatMap(({ picture, chart, ...item }) => {
+      if (item.type === "chart") {
+        const name = item.name || chart?.title || "Chart";
+        const drawn = chart?.plots.length ? chartData(workbook, chart) : null;
+        return [{ ...item, name, ...(drawn ? { chartData: drawn } : {}) }];
+      }
+      if (item.type !== "image") return [item];
+      const { data, type } = workbook.pictures?.[picture] || {};
+      const url = data ? pictureUrl(data, type === "bmp" ? "dib" : type, `picture:${picture}`, urls, imageUrls) : "";
+      if (url) return [{ ...item, url, name: item.name || "Image" }];
+      plain += 1;
+      return [];
+    });
+    return { items, plain };
+  }
+
+  const { MAX_POINTS } = window.ChartView;
+  const PLOTS = {
     barChart: "bar",
     bar3DChart: "bar",
     lineChart: "line",
     line3DChart: "line",
+    stockChart: "line",
+    areaChart: "area",
+    area3DChart: "area",
+    scatterChart: "scatter",
+    bubbleChart: "bubble",
+    radarChart: "radar",
     pieChart: "pie",
     pie3DChart: "pie",
+    ofPieChart: "pie",
     doughnutChart: "pie",
   };
 
@@ -122,25 +206,6 @@
   function descendant(node, name) {
     const found = node?.getElementsByTagNameNS?.(CHART, name);
     return found?.length ? found[0] : null;
-  }
-
-  function escapeXml(text) {
-    return String(text).replace(/[&<>"']/g, (ch) => ({
-      "&": "&amp;",
-      "<": "&lt;",
-      ">": "&gt;",
-      "\"": "&quot;",
-      "'": "&apos;",
-    }[ch]));
-  }
-
-  function clipText(text, max) {
-    const value = String(text ?? "").replace(/\s+/g, " ").trim();
-    return value.length > max ? `${value.slice(0, max - 1)}…` : value;
-  }
-
-  function round1(value) {
-    return String(Math.round(value * 10) / 10);
   }
 
   // Cached c:pt values only. A formula in c:f is never evaluated.
@@ -189,33 +254,62 @@
     return found == null ? "" : String(found).trim();
   }
 
+  const formulaOf = (node) => descendant(node, "f")?.textContent?.trim() || "";
+
+  /** The color of a line or a fill, where the file names one. Theme colors keep ours. */
+  function ownColor(node, kind) {
+    const shape = child(node, "spPr");
+    const line = child(shape, "ln");
+    const fill = child(["line", "scatter", "radar"].includes(kind) ? line : shape, "solidFill") || child(line, "solidFill");
+    const color = child(fill, "srgbClr")?.getAttribute("val") || "";
+    return /^[0-9a-f]{6}$/i.test(color) ? `#${color}` : "";
+  }
+
   function readPlot(plot) {
-    const kind = PLOT_KIND[local(plot)];
+    const kind = PLOTS[local(plot)];
     if (!kind) return null;
+    const points = ["scatter", "bubble"].includes(kind);
+    const style = child(plot, "scatterStyle")?.getAttribute("val") || "";
     const series = [];
     let overflow = false;
     for (const node of elements(plot)) {
       if (local(node) !== "ser") continue;
-      const values = cachedPoints(child(node, "val"), true);
-      if (!values?.points.some((value) => typeof value === "number")) continue;
-      if (values.overflow) overflow = true;
-      const categories = cachedPoints(child(node, "cat"), false);
-      if (categories?.overflow) overflow = true;
+      const values = cachedPoints(child(node, points ? "yVal" : "val"), true);
+      const categories = cachedPoints(child(node, points ? "xVal" : "cat"), false);
+      const sizes = cachedPoints(child(node, "bubbleSize"), true);
+      if (values?.overflow || categories?.overflow) overflow = true;
       const order = Number(child(node, "order")?.getAttribute("val"));
+      const colors = [];
+      for (const point of elements(node).filter((item) => local(item) === "dPt")) {
+        const index = Number(child(point, "idx")?.getAttribute("val"));
+        if (index >= 0 && index < MAX_POINTS) colors[index] = ownColor(point, "bar");
+      }
       series.push({
         name: seriesName(node),
-        kind,
+        refs: {
+          name: formulaOf(child(node, "tx")),
+          values: formulaOf(child(node, points ? "yVal" : "val")),
+          categories: formulaOf(child(node, points ? "xVal" : "cat")),
+          sizes: formulaOf(child(node, "bubbleSize")),
+        },
         order: Number.isFinite(order) ? order : series.length,
-        values: values.points,
-        categories: (categories?.points || []).map((point) => (point == null ? "" : String(point))),
+        color: ownColor(node, kind),
+        colors,
+        line: !child(child(child(node, "spPr"), "ln"), "noFill"),
+        values: values?.points || [],
+        categories: points ? [] : categories?.points || [],
+        xs: points ? (categories?.points || []).map((point) => (typeof point === "number" ? point : null)) : [],
+        sizes: sizes?.points || [],
       });
     }
     if (!series.length) return null;
-    series.sort((a, b) => a.order - b.order);
     return {
       kind,
       grouping: child(plot, "grouping")?.getAttribute("val") || "clustered",
       horizontal: kind === "bar" && child(plot, "barDir")?.getAttribute("val") === "bar",
+      lines: kind === "scatter" && style !== "marker" && style !== "none",
+      filled: child(plot, "radarStyle")?.getAttribute("val") === "filled",
+      hole: local(plot) === "doughnutChart" ? (Number(child(plot, "holeSize")?.getAttribute("val")) || 50) / 100 : 0,
       series,
       overflow,
     };
@@ -232,423 +326,74 @@
     return (descendant(title, "v")?.textContent || "").trim();
   }
 
-  function categoryLabels(series) {
-    const count = Math.max(0, ...series.map((item) => Math.max(item.values.length, item.categories.length)));
-    const labels = [];
-    for (let index = 0; index < count; index += 1) {
-      const found = series.map((item) => item.categories[index]).find((label) => label);
-      labels.push(found || String(index + 1));
-    }
-    return labels;
-  }
-
-  function namedSeries(series) {
-    return series.map((item, index) => ({
-      name: item.name || `Series ${index + 1}`,
-      kind: item.kind,
-      values: item.values.slice(),
-    }));
-  }
-
-  function pieChartData(plot, title) {
-    const series = plot.series[0];
-    if (series.values.some((value) => typeof value === "number" && value < 0)) return null;
-    if (!series.values.some((value) => typeof value === "number" && value > 0)) return null;
-    return {
-      kind: "pie",
-      horizontal: false,
-      grouping: "clustered",
-      title,
-      categories: categoryLabels([series]),
-      series: namedSeries([series]),
-      truncated: plot.overflow || plot.series.length > 1,
-    };
-  }
-
-  function axisChartData(plots, title) {
-    const percent = plots.some((plot) => plot.grouping === "percentStacked");
-    if (percent && plots.some((plot) => plot.grouping !== "percentStacked" || plot.kind !== "bar")) return null;
-    let truncated = plots.some((plot) => plot.overflow);
-    let series = plots.flatMap((plot) => plot.series);
-    if (series.length > MAX_SERIES) {
-      series = series.slice(0, MAX_SERIES);
-      truncated = true;
-    }
-    series = series.map((item) => ({ ...item, values: item.values.slice() }));
-    if (percent) {
-      const count = Math.max(...series.map((item) => item.values.length));
-      let kept = 0;
-      for (let index = 0; index < count; index += 1) {
-        const numbers = series.map((item) => item.values[index]).filter((value) => typeof value === "number");
-        const complete = numbers.length === series.length && numbers.every((value) => value >= 0);
-        const positive = numbers.some((value) => value > 0);
-        if (!complete || !positive) {
-          if (numbers.length) truncated = true;
-          series.forEach((item) => {
-            if (index < item.values.length) item.values[index] = null;
-          });
-        } else kept += 1;
-      }
-      if (!kept) return null;
-    }
-    const bars = plots.filter((plot) => plot.kind === "bar");
-    let grouping = "clustered";
-    if (percent) grouping = "percentStacked";
-    else if (bars.length && bars.every((plot) => plot.grouping === "stacked")) grouping = "stacked";
-    else if (!bars.length && plots.every((plot) => plot.grouping === "stacked")) grouping = "stacked";
-    const prepared = namedSeries(series);
-    return {
-      kind: prepared.some((item) => item.kind === "bar") ? "bar" : "line",
-      horizontal: plots.every((plot) => plot.kind === "bar" && plot.horizontal),
-      grouping,
-      title,
-      categories: categoryLabels(series),
-      series: prepared,
-      truncated,
-    };
-  }
-
-  function chartFromXml(document) {
-    if (!document) return null;
+  function chartFromXml(document, workbook) {
     const plotArea = descendant(document, "plotArea");
     if (!plotArea) return null;
-    const plots = elements(plotArea).map(readPlot).filter(Boolean);
-    if (!plots.length) return null;
-    const title = chartTitle(document);
-    const axes = plots.filter((plot) => plot.kind !== "pie");
-    if (!axes.length) return pieChartData(plots.find((plot) => plot.kind === "pie"), title);
-    const chart = axisChartData(axes, title);
-    if (!chart) return null;
-    if (plots.length !== axes.length) chart.truncated = true;
-    chart.categoryTitle = axisLabel(plotArea, "catAx");
-    chart.valueTitle = axisLabel(plotArea, "valAx");
-    return chart;
+    // The value axis at the far side belongs to the plots that name it.
+    const far = elements(plotArea).filter((node) => local(node) === "valAx" && child(node, "crosses")?.getAttribute("val") === "max")
+      .map((node) => child(node, "axId")?.getAttribute("val"));
+    const plots = elements(plotArea).map((node) => {
+      const plot = readPlot(node);
+      if (plot) plot.secondary = elements(node).some((item) => local(item) === "axId" && far.includes(item.getAttribute("val")));
+      return plot;
+    }).filter(Boolean);
+    const [bottom, side] = axisTitles(plotArea);
+    return chartData(workbook, { plots, title: chartTitle(document), categoryTitle: bottom, valueTitle: side });
   }
 
-  function axisLabel(plotArea, name) {
-    const title = child(descendant(plotArea, name), "title");
+  /** The titles of the axis along the bottom and of the axis at the side. */
+  function axisTitles(plotArea) {
+    const named = ["catAx", "dateAx"].map((name) => axisLabel(plotArea, name)).find(Boolean);
+    const axes = elements(plotArea).filter((node) => local(node) === "valAx");
+    // A scatter chart has two value axes, and the first is the one along the bottom.
+    if (!descendant(plotArea, "catAx") && !descendant(plotArea, "dateAx") && axes.length > 1) return axes.slice(0, 2).map(titleOf);
+    return [named || "", axisLabel(plotArea, "valAx")];
+  }
+
+  const axisLabel = (plotArea, name) => titleOf(descendant(plotArea, name));
+
+  function titleOf(axis) {
+    const title = child(axis, "title");
     if (!title) return "";
     const rich = tags(title, DRAWING, "t").map((node) => node.textContent || "").join("").trim();
-    if (rich) return rich;
-    return (descendant(title, "v")?.textContent || "").trim();
+    return rich || (descendant(title, "v")?.textContent || "").trim();
   }
 
-  function formatTick(value, percent) {
-    if (percent) return `${Math.round(value * 100)}%`;
-    if (!Number.isFinite(value)) return "";
-    const abs = Math.abs(value);
-    if (abs !== 0 && (abs >= 10000 || abs < 0.01)) return value.toExponential(1).replace("e+", "e");
-    const rounded = Math.round(value * 100) / 100;
-    return Object.is(rounded, -0) ? "0" : String(rounded);
-  }
-
-  function chartFrame(model) {
-    const title = clipText(model.title, 48);
-    const note = model.truncated ? "Not every cached point is shown." : "";
-    const categoryTitle = clipText(model.categoryTitle || "", 24);
-    const valueTitle = clipText(model.valueTitle || "", 24);
-    const width = 360;
-    const height = 200;
-    const top = 8 + (title ? 16 : 0);
-    const bottom = 28 + (note ? 14 : 0) + (categoryTitle ? 16 : 0);
-    return {
-      width,
-      height,
-      title,
-      note,
-      categoryTitle,
-      valueTitle,
-      plotL: (model.horizontal ? 78 : 42) + (!model.horizontal && valueTitle ? 14 : 0),
-      plotR: width - 12,
-      plotT: top,
-      plotB: height - bottom,
-    };
-  }
-
-  function svgShell(model, box, body) {
-    const label = escapeXml(clipText(`${box.title || "Chart"} ${model.kind} chart`, 90));
-    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${box.width} ${box.height}" role="img" aria-label="${label}"><rect width="${box.width}" height="${box.height}" fill="#fff"/>${body}</svg>`;
-  }
-
-  function legendMarkup(items, box) {
-    const shown = items.slice(0, 4);
-    let cursor = box.plotL;
-    const y = box.categoryTitle ? box.plotB + 24 : box.height - (box.note ? 22 : 10);
-    const marks = shown.map((item) => {
-      const text = clipText(item.text, 14);
-      const mark = `<rect x="${round1(cursor)}" y="${y - 7}" width="8" height="8" fill="${item.color}"/><text x="${round1(cursor + 11)}" y="${y}" fill="#34505c" font-size="9" font-family="Segoe UI, sans-serif">${escapeXml(text)}</text>`;
-      cursor += 22 + text.length * 5.2;
-      return mark;
-    });
-    if (items.length > shown.length) {
-      marks.push(`<text x="${round1(cursor)}" y="${y}" fill="#8293a0" font-size="9" font-family="Segoe UI, sans-serif">+${items.length - shown.length}</text>`);
-    }
-    return marks.join("");
-  }
-
-  function chromeMarkup(box) {
-    const title = box.title
-      ? `<text x="${box.plotL}" y="16" fill="#24343c" font-size="12" font-weight="700" font-family="Segoe UI, sans-serif">${escapeXml(box.title)}</text>`
-      : "";
-    const note = box.note
-      ? `<text x="${box.plotL}" y="${box.height - 6}" fill="#8293a0" font-size="9" font-family="Segoe UI, sans-serif">${escapeXml(box.note)}</text>`
-      : "";
-    return title + note;
-  }
-
-  function valueDomain(model) {
-    if (model.grouping === "percentStacked") return { min: 0, max: 1 };
-    const bars = model.series.filter((item) => item.kind === "bar");
-    const lines = model.series.filter((item) => item.kind === "line");
-    const stackBars = model.grouping === "stacked" && bars.length > 0;
-    const stackLines = model.grouping === "stacked" && bars.length === 0;
-    let min = 0;
-    let max = 0;
-    const consider = (value) => {
-      if (typeof value !== "number") return;
-      min = Math.min(min, value);
-      max = Math.max(max, value);
-    };
-    const count = Math.max(...model.series.map((item) => item.values.length));
-    for (let index = 0; index < count; index += 1) {
-      if (stackBars) {
-        let positive = 0;
-        let negative = 0;
-        for (const item of bars) {
-          const value = item.values[index];
-          if (typeof value !== "number") continue;
-          if (value >= 0) positive += value;
-          else negative += value;
-        }
-        consider(positive);
-        consider(negative);
-      } else bars.forEach((item) => consider(item.values[index]));
-      if (stackLines) {
-        let positive = 0;
-        let negative = 0;
-        for (const item of lines) {
-          const value = item.values[index];
-          if (typeof value !== "number") continue;
-          if (value >= 0) positive += value;
-          else negative += value;
-        }
-        consider(positive);
-        consider(negative);
-      } else lines.forEach((item) => consider(item.values[index]));
-    }
-    if (max === min) max = min === 0 ? 1 : min + Math.abs(min);
-    return { min, max };
-  }
-
-  function stackSpans(series, index, percent) {
-    if (percent) {
-      const total = series.reduce((sum, item) => {
-        const value = item.values[index];
-        return typeof value === "number" && value > 0 ? sum + value : sum;
-      }, 0);
-      let cursor = 0;
-      return series.map((item) => {
-        const value = item.values[index];
-        if (typeof value !== "number" || value <= 0 || total <= 0) return null;
-        const start = cursor;
-        cursor += value / total;
-        return { start, end: cursor };
-      });
-    }
-    let positive = 0;
-    let negative = 0;
-    return series.map((item) => {
-      const value = item.values[index];
-      if (typeof value !== "number") return null;
-      if (value >= 0) {
-        const start = positive;
-        positive += value;
-        return { start, end: positive };
-      }
-      const start = negative;
-      negative += value;
-      return { start, end: negative };
-    });
-  }
-
-  function axisSvg(model) {
-    const box = chartFrame(model);
-    const domain = valueDomain(model);
-    const count = Math.max(1, model.categories.length);
-    const span = domain.max - domain.min || 1;
-    const yOf = (value) => box.plotB - ((value - domain.min) / span) * (box.plotB - box.plotT);
-    const xOf = (value) => box.plotL + ((value - domain.min) / span) * (box.plotR - box.plotL);
-    const bars = model.series.filter((item) => item.kind === "bar");
-    const lines = model.series.filter((item) => item.kind === "line");
-    const stackBars = model.grouping !== "clustered" && bars.length > 0;
-    const stackLines = model.grouping === "stacked" && bars.length === 0;
-    const parts = [chromeMarkup(box)];
-    const ticks = model.grouping === "percentStacked" ? [0, 0.5, 1] : [0, 1, 2, 3].map((step) => domain.min + span * (step / 3));
-    for (const tick of ticks) {
-      const label = escapeXml(formatTick(tick, model.grouping === "percentStacked"));
-      if (model.horizontal) {
-        const x = xOf(tick);
-        parts.push(`<line x1="${round1(x)}" y1="${box.plotT}" x2="${round1(x)}" y2="${box.plotB}" stroke="#e4ecee"/>`);
-        parts.push(`<text x="${round1(x)}" y="${box.plotB + 12}" fill="#8293a0" font-size="9" text-anchor="middle" font-family="Segoe UI, sans-serif">${label}</text>`);
-      } else {
-        const y = yOf(tick);
-        parts.push(`<line x1="${box.plotL}" y1="${round1(y)}" x2="${box.plotR}" y2="${round1(y)}" stroke="#e4ecee"/>`);
-        parts.push(`<text x="${box.plotL - 4}" y="${round1(y + 3)}" fill="#8293a0" font-size="9" text-anchor="end" font-family="Segoe UI, sans-serif">${label}</text>`);
-      }
-    }
-    const labelAt = [];
-    if (count <= 6) for (let index = 0; index < count; index += 1) labelAt.push(index);
-    else labelAt.push(0, Math.floor((count - 1) / 2), count - 1);
-    for (const index of labelAt) {
-      const text = escapeXml(clipText(model.categories[index] || String(index + 1), 10));
-      if (model.horizontal) {
-        const y = box.plotT + ((index + 0.5) * (box.plotB - box.plotT)) / count;
-        parts.push(`<text x="${box.plotL - 4}" y="${round1(y + 3)}" fill="#8293a0" font-size="9" text-anchor="end" font-family="Segoe UI, sans-serif">${text}</text>`);
-      } else {
-        const x = box.plotL + ((index + 0.5) * (box.plotR - box.plotL)) / count;
-        parts.push(`<text x="${round1(x)}" y="${box.plotB + 12}" fill="#8293a0" font-size="9" text-anchor="middle" font-family="Segoe UI, sans-serif">${text}</text>`);
-      }
-    }
-    const group = model.horizontal
-      ? (box.plotB - box.plotT) / count
-      : (box.plotR - box.plotL) / count;
-    model.series.forEach((item, seriesIndex) => {
-      const color = COLORS[seriesIndex % COLORS.length];
-      if (item.kind === "bar") {
-        const slot = bars.indexOf(item);
-        const slots = Math.max(bars.length, 1);
-        const gap = group * (stackBars ? 0.28 : 0.2);
-        const thickness = stackBars ? group - gap : (group - gap) / slots;
-        for (let index = 0; index < count; index += 1) {
-          const value = item.values[index];
-          if (typeof value !== "number") continue;
-          const spanValue = stackBars ? stackSpans(bars, index, model.grouping === "percentStacked")[slot] : null;
-          if (stackBars && !spanValue) continue;
-          const start = spanValue ? spanValue.start : 0;
-          const end = spanValue ? spanValue.end : value;
-          if (model.horizontal) {
-            const y = box.plotT + index * group + gap / 2 + (stackBars ? 0 : slot * thickness);
-            const x = Math.min(xOf(start), xOf(end));
-            const width = Math.abs(xOf(end) - xOf(start));
-            if (width < 0.5) continue;
-            parts.push(`<rect data-series="${seriesIndex}" data-index="${index}" data-value="${value}" x="${round1(x)}" y="${round1(y)}" width="${round1(width)}" height="${round1(thickness)}" fill="${color}"/>`);
-          } else {
-            const x = box.plotL + index * group + gap / 2 + (stackBars ? 0 : slot * thickness);
-            const y = Math.min(yOf(start), yOf(end));
-            const height = Math.abs(yOf(end) - yOf(start));
-            if (height < 0.5) continue;
-            parts.push(`<rect data-series="${seriesIndex}" data-index="${index}" data-value="${value}" x="${round1(x)}" y="${round1(y)}" width="${round1(thickness)}" height="${round1(height)}" fill="${color}"/>`);
-          }
-        }
-        return;
-      }
-      const lineIndex = lines.indexOf(item);
-      let current = [];
-      const flush = () => {
-        if (!current.length) return;
-        parts.push(`<polyline data-series="${seriesIndex}" fill="none" stroke="${color}" stroke-width="2" points="${current.join(" ")}"/>`);
-        current = [];
-      };
-      for (let index = 0; index < count; index += 1) {
-        let value = item.values[index];
-        if (stackLines) {
-          value = null;
-          if (typeof item.values[index] === "number") {
-            let sum = 0;
-            let open = true;
-            for (let lower = 0; lower <= lineIndex; lower += 1) {
-              const part = lines[lower].values[index];
-              if (typeof part !== "number") {
-                open = false;
-                break;
-              }
-              sum += part;
-            }
-            if (open) value = sum;
-          }
-        }
-        if (typeof value !== "number") {
-          flush();
-          continue;
-        }
-        const x = model.horizontal
-          ? xOf(value)
-          : box.plotL + ((index + 0.5) * (box.plotR - box.plotL)) / count;
-        const y = model.horizontal
-          ? box.plotT + ((index + 0.5) * (box.plotB - box.plotT)) / count
-          : yOf(value);
-        current.push(`${round1(x)},${round1(y)}`);
-        parts.push(`<circle data-series="${seriesIndex}" data-index="${index}" data-value="${item.values[index]}" cx="${round1(x)}" cy="${round1(y)}" r="2.5" fill="${color}"/>`);
-      }
-      flush();
-    });
-    if (box.valueTitle && !model.horizontal) {
-      const y = (box.plotT + box.plotB) / 2;
-      parts.push(`<text data-axis="value" transform="rotate(-90 12 ${round1(y)})" x="12" y="${round1(y)}" fill="#34505c" font-size="9" text-anchor="middle" font-family="Segoe UI, sans-serif">${escapeXml(box.valueTitle)}</text>`);
-    }
-    if (box.categoryTitle) {
-      parts.push(`<text data-axis="category" x="${round1((box.plotL + box.plotR) / 2)}" y="${box.height - 6}" fill="#34505c" font-size="9" text-anchor="middle" font-family="Segoe UI, sans-serif">${escapeXml(box.categoryTitle)}</text>`);
-    }
-    parts.push(legendMarkup(model.series.map((item, index) => ({
-      color: COLORS[index % COLORS.length],
-      text: item.name,
-    })), box));
-    return svgShell(model, box, parts.join(""));
-  }
-
-  function pieSvg(model) {
-    const box = chartFrame({ ...model, horizontal: false });
-    const values = model.series[0]?.values || [];
-    const slices = [];
-    let total = 0;
-    values.forEach((value, index) => {
-      if (typeof value === "number" && value > 0) {
-        slices.push({ index, value });
-        total += value;
-      }
-    });
-    if (!total) return "";
-    const cx = (box.plotL + box.plotR) / 2;
-    const cy = (box.plotT + box.plotB) / 2;
-    const radius = Math.max(8, Math.min(box.plotR - box.plotL, box.plotB - box.plotT) / 2 - 4);
-    const parts = [chromeMarkup(box)];
-    if (slices.length === 1) {
-      const slice = slices[0];
-      parts.push(`<circle data-index="${slice.index}" data-value="${slice.value}" cx="${round1(cx)}" cy="${round1(cy)}" r="${round1(radius)}" fill="${COLORS[slice.index % COLORS.length]}"/>`);
-    } else {
-      let angle = -Math.PI / 2;
-      for (const slice of slices) {
-        const sweep = (slice.value / total) * Math.PI * 2;
-        const end = angle + sweep;
-        const large = sweep > Math.PI ? 1 : 0;
-        const startX = cx + radius * Math.cos(angle);
-        const startY = cy + radius * Math.sin(angle);
-        const endX = cx + radius * Math.cos(end);
-        const endY = cy + radius * Math.sin(end);
-        parts.push(`<path data-index="${slice.index}" data-value="${slice.value}" d="M ${round1(cx)} ${round1(cy)} L ${round1(startX)} ${round1(startY)} A ${round1(radius)} ${round1(radius)} 0 ${large} 1 ${round1(endX)} ${round1(endY)} Z" fill="${COLORS[slice.index % COLORS.length]}"/>`);
-        angle = end;
-      }
-    }
-    parts.push(legendMarkup(slices.map((slice) => ({
-      color: COLORS[slice.index % COLORS.length],
-      text: model.categories[slice.index] || String(slice.index + 1),
-    })), box));
-    return svgShell(model, box, parts.join(""));
-  }
-
-  function chartSvg(model) {
-    if (!model?.series?.length) return "";
-    return model.kind === "pie" ? pieSvg(model) : axisSvg(model);
-  }
-
-  function chartView(files, chartPath, urls, imageUrls) {
+  function chartView(workbook, chartPath, urls, imageUrls) {
+    const files = workbook.files || {};
     if (!chartPath) return { preview: "", chartData: null };
     const chartXml = xml(files, chartPath);
     if (!chartXml) return { preview: "", chartData: null };
     const embed = chartXml.getElementsByTagNameNS(DRAWING, "blip")[0]?.getAttributeNS(REL, "embed");
     const imagePath = embed ? relations(files, chartPath).get(embed)?.path : "";
     const preview = imagePath ? imageUrl(files, imagePath, urls, imageUrls) : "";
-    return { preview, chartData: preview ? null : chartFromXml(chartXml) };
+    return { preview, chartData: preview ? null : chartFromXml(chartXml, workbook) };
+  }
+
+  /** Where a shape in a group is, as parts of the width and height of the group on the sheet. */
+  function placeInGroup(shape) {
+    const number = (node, name) => Number(node?.getAttribute(name)) || 0;
+    const frameOf = (node) => {
+      const box = tags(node, DRAWING, "xfrm")[0] || tags(node, XDR, "xfrm")[0];
+      const [off, ext, childOff, childExt] = ["off", "ext", "chOff", "chExt"].map((name) => child(box, name));
+      return { x: number(off, "x"), y: number(off, "y"), w: number(ext, "cx"), h: number(ext, "cy"), left: number(childOff, "x"), top: number(childOff, "y"), width: number(childExt, "cx"), height: number(childExt, "cy") };
+    };
+    let place = null;
+    for (let group = shape.parentNode; local(group) === "grpSp"; group = group.parentNode) {
+      const area = frameOf(child(group, "grpSpPr"));
+      const own = place || frameOf(child(shape, "spPr") || shape);
+      if (!area.width || !area.height) return {};
+      const inner = { x: (own.x - area.left) / area.width, y: (own.y - area.top) / area.height, w: own.w / area.width, h: own.h / area.height };
+      place = local(group.parentNode) === "grpSp"
+        ? { x: area.x + inner.x * area.w, y: area.y + inner.y * area.h, w: inner.w * area.w, h: inner.h * area.h } : inner;
+    }
+    return place ? { inner: place } : {};
+  }
+
+  function cropOf(picture) {
+    const node = tags(picture, DRAWING, "srcRect")[0];
+    const [left, right, top, bottom] = ["l", "r", "t", "b"].map((name) => (Number(node?.getAttribute(name)) || 0) / 100000);
+    return left || right || top || bottom ? { crop: { left, right, top, bottom } } : {};
   }
 
   function shapeRuns(shape) {
@@ -656,6 +401,7 @@
     const blocks = paragraphs.length ? paragraphs : [shape];
     const runs = [];
     for (const paragraph of blocks) {
+      if (runs.length) runs.push({ text: "\n", size: 0, bold: false, color: "" });
       const pieces = tags(paragraph, DRAWING, "r");
       const add = (text, props) => {
         if (!text) return;
@@ -715,22 +461,32 @@
             const url = imageUrl(files, drawingRels.get(embed)?.path, urls, imageUrls);
             if (!url) continue;
             const name = picture.getElementsByTagNameNS(XDR, "cNvPr")[0]?.getAttribute("name") || "Image";
-            sheets[index].items.push({ type: "image", url, name, ...position });
+            sheets[index].items.push({ type: "image", url, name, ...position, ...cropOf(picture), ...placeInGroup(picture) });
           }
           for (const shape of tags(anchor, XDR, "sp")) {
             const shaped = shapeRuns(shape);
-            if (shaped.text) sheets[index].items.push({ type: "text", ...shaped, ...position });
+            if (shaped.text) sheets[index].items.push({ type: "text", ...shaped, ...position, ...placeInGroup(shape) });
             else sheets[index].plainShapes++;
           }
           for (const frame of tags(anchor, XDR, "graphicFrame")) {
             const chartId = frame.getElementsByTagNameNS(CHART, "chart")[0]?.getAttributeNS(REL, "id");
             const name = frame.getElementsByTagNameNS(XDR, "cNvPr")[0]?.getAttribute("name") || "Chart";
-            const view = chartView(files, drawingRels.get(chartId)?.path, urls, imageUrls);
+            const view = chartView(workbook, drawingRels.get(chartId)?.path, urls, imageUrls);
             if (view.chartData && !view.chartData.title) view.chartData.title = name;
             sheets[index].items.push(view.preview
-              ? { type: "image", url: view.preview, name, chart: true, ...position }
-              : { type: "chart", name, ...(view.chartData ? { chartData: view.chartData } : {}), ...position });
+              ? { type: "image", url: view.preview, name, chart: true, ...position, ...placeInGroup(frame) }
+              : { type: "chart", name, ...(view.chartData ? { chartData: view.chartData } : {}), ...position, ...placeInGroup(frame) });
           }
+        }
+      }
+      const drawings = workbook.Sheets?.[workbook.SheetNames[index]]?.["!drawings"];
+      if (drawings) {
+        const { items, plain } = legacyItems(workbook, drawings, urls, imageUrls);
+        sheets[index].items.push(...items);
+        sheets[index].plainShapes += plain;
+        for (const item of items) {
+          sheets[index].maxRow = Math.max(sheets[index].maxRow, item.row, item.toRow ?? -1);
+          sheets[index].maxCol = Math.max(sheets[index].maxCol, item.col, item.toCol ?? -1);
         }
       }
       sheets[index].items.sort((a, b) => a.row - b.row || a.col - b.col);
@@ -738,5 +494,5 @@
     return { sheets, urls };
   }
 
-  window.CellObjects = { extract, chartSvg };
+  window.CellObjects = { extract, chartSvg: window.ChartView.svg };
 })();

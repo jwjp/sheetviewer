@@ -4,6 +4,16 @@
 
 ## Unreleased
 
+## 0.1.35 — Pictures, charts, and conditional formats in every format
+
+- Show the pictures, text boxes, and charts of XLS and ODS files, also WMF and EMF pictures, cropped pictures, and pictures in groups.
+- Apply the conditional formats of XLS, XLSB, and ODS files.
+- Show fonts, colors, fills, borders, alignment, and column widths of XLSB files.
+- Draw area, scatter, bubble, radar, and doughnut charts, and charts with a second axis. Colors come from the file, and up to 1,000 points of 30 series are drawn.
+- Read formulas in conditional formats with the same engine as Calculate, so that rules with functions such as `COUNTIF` or `WEEKDAY` apply too.
+- Place grouped and cropped pictures of XLSX files correctly, and keep the lines of a text box apart.
+- Open HanCell files that are protected with a password in the way of Office. Say so when a HanCell file uses another kind of protection.
+
 ## 0.1.34 — Formatting of XLS and ODS files
 
 - Show fonts, colors, fills, borders, alignment, and rotation of XLS and ODS files, and the column widths and row heights of ODS files. XLS colors are the exact ones Excel stored, not the nearest of the old palette.

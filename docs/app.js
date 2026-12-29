@@ -669,6 +669,16 @@
     return state.workbook?.SheetNames?.[state.activeIndex] || "";
   }
 
+  // Whether a filter hides the row, or null when the file does not say.
+  function rowIsFiltered(sheetName, r) {
+    const index = state.workbook.SheetNames.indexOf(sheetName);
+    const spans = state.filterSpansBySheet[index];
+    if (!spans) return null;
+    if (!spans.some((span) => r >= span.r1 && r <= span.r2)) return false;
+    const known = ["xlsx", "xlsm"].includes(state.extension) || state.workbook.Sheets[sheetName]["!filtering"];
+    return known ? true : null;
+  }
+
   function ensureCalc() {
     if (!state.workbook || !window.FormulaCalc) return null;
     if (!state.calc) {
@@ -677,6 +687,9 @@
         maxCols: MAX_COLS,
         columnName,
         decodeRange: (ref) => XLSX.utils.decode_range(ref),
+        format: (pattern, value, date1904) => XLSX.SSF.format(pattern, value, { date1904 }),
+        tables: () => window.CellStyles.tables?.(state.workbook) || [],
+        filtered: rowIsFiltered,
       });
     }
     return state.calc;
@@ -1073,6 +1086,12 @@
     state.pivotsBySheet = window.CellStyles.pivots?.(workbook) || [];
     state.sheetVisibility = window.CellStyles.sheetStates?.(workbook) || [];
     state.validationsBySheet = window.CellStyles.validations?.(workbook) || [];
+    if (state.calc) {
+      // Filters and tables are known only now, and results may depend on them.
+      cancelCalculation();
+      state.calc = null;
+      if (state.calculate) ensureCalc();
+    }
     return true;
   }
 

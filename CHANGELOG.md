@@ -4,6 +4,14 @@
 
 ## Unreleased
 
+## 0.1.33 — A new formula engine and files with a password
+
+- Replace the formula engine. In 0.1.32 and earlier, Calculate could show wrong results: an empty cell was not equal to `""`, `"a"="A"` was `FALSE`, `SUMPRODUCT((A1:A3>1)*A1:A3)` gave 0, defined names gave `#NAME?`, a missing sheet counted as 0, `EDATE` ran past the end of a month, and `ROUND(1.005,2)` gave 1. If you relied on calculated values, open the file again with this version. The saved values were never affected.
+- Follow defined names, table columns, ranges across sheets, and array formulas. Calculate `SUBTOTAL`, `AGGREGATE`, `OFFSET`, `INDIRECT`, `FILTER`, `SORT`, `UNIQUE`, `NETWORKDAYS`, and other functions, about 200 in all. A formula that cannot be calculated with certainty keeps its saved value.
+- Open XLSX, XLSM, XLSB, XLS, and ODS files that need a password. The password is checked on this device and is not stored.
+- Open files that Excel encrypts without asking for a password.
+- Hide the rows that a filter hides in ODS files.
+
 ## 0.1.32 — Correct calculation and reliable large files
 
 - Fix Calculate. `SUM(A2:A100)` no longer picks up A1 when the data ends before row 100, functions can read cells that are formulas themselves, error cells are no longer added as numbers, long chains are followed to the end, and very small results are not shown as 0.

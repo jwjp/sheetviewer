@@ -64,7 +64,7 @@ Windows 설치 프로그램은 `.csv`, `.tsv`, `.xlsx`, `.xls`, `.xlsm`, `.xlsb`
 **수식**
 
 - 계산을 켜기 전까지는 파일에 저장된 값을 표시합니다. 계산은 저장된 입력으로 이번 세션에서만 하며, 파일을 다시 열면 꺼진 상태로 시작합니다.
-- 계산할 수 없는 수식은 저장된 값을 그대로 보여 주고 앱이 그 사실을 알립니다. 순환 참조, `SUBTOTAL`, `AGGREGATE`, `OFFSET`, `INDIRECT`, 여러 칸으로 퍼지는 배열이 여기에 해당합니다.
+- 계산할 수 없는 수식은 저장된 값을 그대로 보여 주고 앱이 그 사실을 알립니다. 순환 참조, 다른 파일을 가리키는 수식, `RAND`처럼 매번 바뀌는 함수, 지역 설정에 따라 달라지는 결과가 여기에 해당합니다. `SUBTOTAL`은 행을 필터가 숨겼는지 파일에서 알 수 없으면 저장된 값을 보여 줍니다.
 - 계산이 켜져 있고 수식 보기가 꺼져 있으면 격자, 찾기, 복사, 내보내기, 행 필터, 선택 통계가 계산 결과를 씁니다. 수식 보기가 켜져 있으면 통계는 저장된 숫자를 씁니다.
 
 **숨긴 행, 필터, 틀 고정**
@@ -78,7 +78,7 @@ Windows 설치 프로그램은 `.csv`, `.tsv`, `.xlsx`, `.xls`, `.xlsm`, `.xlsb`
 - 차트는 저장된 미리보기 이미지를 쓰거나, 저장된 값으로 평면 막대·선·원 그래프를 그립니다. 그 밖의 차트는 이름만 표시합니다.
 - 조건부 서식의 수식 규칙은 비교, `AND`, `OR`, `NOT`, `ISBLANK`, `LEN`, `EXACT`, 사칙연산일 때 적용합니다. 무늬 채우기와 아이콘은 비슷하게 표시합니다.
 - XLS, XLSB, ODS, 한셀 서식은 내장 파서가 읽어낸 범위에 따라 표시됩니다.
-- http, https, mailto 링크만 열립니다. 매크로는 실행하지 않습니다. 암호가 걸린 파일은 열지 않습니다.
+- http, https, mailto 링크만 열립니다. 매크로는 실행하지 않습니다. 암호가 필요한 파일은 암호를 입력해 엽니다. 한셀 파일과 권한 관리(IRM) 파일은 제외됩니다. 암호는 메모리에만 둡니다.
 
 **CSV 파일**
 
@@ -130,7 +130,7 @@ Tauri 업데이트 서명은 Windows 코드 서명과 별개입니다. 업데이
 
 ## 개발
 
-정적 HTML/CSS/JavaScript 화면과 Tauri 2 데스크톱 셸로 구성됩니다. 화면은 `docs/index.html`, 스타일은 `docs/style.css`, 파일 처리와 표 렌더링은 `docs/app.js`에 있습니다. 주소, 복사, 그룹, 필터, 피벗의 공통 계산은 `docs/sheet-logic.js`에 있습니다. 수식 계산은 `docs/formula-calc.js`가 하고, 내장 파서에 없는 함수는 `docs/formula-functions.js`가 더합니다. Windows 앱 설정은 `src-tauri/tauri.conf.json`에 있습니다. 화면 변경 후 웹과 설치 앱을 모두 확인하세요.
+정적 HTML/CSS/JavaScript 화면과 Tauri 2 데스크톱 셸로 구성됩니다. 화면은 `docs/index.html`, 스타일은 `docs/style.css`, 파일 처리와 표 렌더링은 `docs/app.js`에 있습니다. 주소, 복사, 그룹, 필터, 피벗의 공통 계산은 `docs/sheet-logic.js`에 있습니다. 수식은 `docs/formula-parser.js`가 읽고 `docs/formula-calc.js`가 계산하며, 함수는 `docs/formula-functions.js`에 있습니다. 암호 해제는 `unlock/`에 있고, 고친 뒤 `npm run vendor`로 `docs/vendor/unlock.js`를 다시 만듭니다. Windows 앱 설정은 `src-tauri/tauri.conf.json`에 있습니다. 화면 변경 후 웹과 설치 앱을 모두 확인하세요.
 
 코드 주석과 기본 문서는 영어로 작성하고, 한국어 번역은 해당 `.ko.md` 파일에 유지합니다.
 
@@ -146,4 +146,4 @@ Tauri 업데이트 서명은 Windows 코드 서명과 별개입니다. 업데이
 
 ## 라이선스
 
-시트뷰 코드는 [MIT](LICENSE) 라이선스로 공개합니다. 포함된 SheetJS는 Apache-2.0, fast-formula-parser는 MIT 라이선스를 따릅니다.
+시트뷰 코드는 [MIT](LICENSE) 라이선스로 공개합니다. 포함된 SheetJS는 Apache-2.0, `docs/vendor/unlock.js`의 라이브러리는 MIT 라이선스를 따르며 전문은 `docs/vendor/LICENSE.unlock.txt`에 있습니다.

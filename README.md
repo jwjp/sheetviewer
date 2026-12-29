@@ -65,7 +65,7 @@ We audited 95 valid `.cell` documents in a HanCell 2016 folder. Every document's
 **Formulas**
 
 - The grid shows the values saved in the file until Calculate is turned on. Calculate works from the saved inputs for the current session only, and turning it on again after reopening the file is up to you.
-- A formula the viewer cannot calculate keeps its saved value, and the app says so. This includes circular references, `SUBTOTAL`, `AGGREGATE`, `OFFSET`, `INDIRECT`, and spilled arrays.
+- A formula the viewer cannot calculate keeps its saved value, and the app says so. This includes circular references, links to other files, volatile functions such as `RAND`, and results that depend on regional settings. `SUBTOTAL` keeps its saved value when the file does not say whether a filter hid the rows.
 - While Calculate is on and Formulas is off, the grid, find, copy, export, the row filter, and selection statistics use the calculated results. While Formulas is on, statistics use the saved numbers.
 
 **Hidden rows, filters, and panes**
@@ -79,7 +79,7 @@ We audited 95 valid `.cell` documents in a HanCell 2016 folder. Every document's
 - Charts use the saved preview image, or a flat bar, line, or pie drawing of the cached values. Other charts are a labeled box.
 - Formula rules in conditional formatting are applied when they are comparisons, `AND`, `OR`, `NOT`, `ISBLANK`, `LEN`, `EXACT`, or arithmetic. Pattern fills and icon sets are approximations.
 - Formatting in XLS, XLSB, ODS, and HanCell files depends on what the bundled parser exposes.
-- Only http, https, and mailto links open. Macros never run. Password-protected files are not opened.
+- Only http, https, and mailto links open. Macros never run. Files that need a password open with it, except HanCell files and files with rights management. The password stays in memory only.
 
 **CSV files**
 
@@ -131,7 +131,7 @@ GitHub Pages serves the `docs` directory from `main`. Pushing changes to `docs` 
 
 ## Development
 
-The interface uses static HTML, CSS, and JavaScript with a Tauri 2 desktop shell. `docs/index.html` defines the page, `docs/style.css` styles it, and `docs/app.js` handles file parsing and grid rendering. Shared address, copy, outline, filter, and pivot helpers live in `docs/sheet-logic.js`. `docs/formula-calc.js` evaluates formulas, and `docs/formula-functions.js` adds the worksheet functions that the bundled parser lacks. Windows app settings are in `src-tauri/tauri.conf.json`. Check both the web and installed app after changing the interface.
+The interface uses static HTML, CSS, and JavaScript with a Tauri 2 desktop shell. `docs/index.html` defines the page, `docs/style.css` styles it, and `docs/app.js` handles file parsing and grid rendering. Shared address, copy, outline, filter, and pivot helpers live in `docs/sheet-logic.js`. `docs/formula-parser.js` reads formulas, `docs/formula-calc.js` evaluates them, and `docs/formula-functions.js` holds the worksheet functions. `unlock/` opens files with a password; run `npm run vendor` after changing it, which rebuilds `docs/vendor/unlock.js`. Windows app settings are in `src-tauri/tauri.conf.json`. Check both the web and installed app after changing the interface.
 
 Write code comments and primary documentation in English. Keep Korean translations in the corresponding `.ko.md` files.
 
@@ -147,4 +147,4 @@ For reproducible bugs, attach a sample with sensitive information removed. HanCe
 
 ## License
 
-Sheetview is released under the [MIT license](LICENSE). The bundled SheetJS code is licensed under Apache-2.0, and fast-formula-parser under MIT.
+Sheetview is released under the [MIT license](LICENSE). The bundled SheetJS code is licensed under Apache-2.0. The libraries in `docs/vendor/unlock.js` are under MIT, with their texts in `docs/vendor/LICENSE.unlock.txt`.

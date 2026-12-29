@@ -40,6 +40,7 @@ function formulaFile() {
 test("open a workbook, search it, and freeze the selected cell", async ({ page }) => {
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
+  page.on("console", (message) => message.type() === "error" && console.log(message.text()));
   await page.goto("/");
   await expect(page.locator("html")).toHaveAttribute("lang", "ko");
   await expect(page.locator("#languageButton")).toHaveText("English");
@@ -66,6 +67,7 @@ test("open a workbook, search it, and freeze the selected cell", async ({ page }
 test("calculate a stored formula without changing the saved value", async ({ page }) => {
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
+  page.on("console", (message) => message.type() === "error" && console.log(message.text()));
   await page.goto("/");
   await page.locator("#fileInput").setInputFiles(formulaFile());
   await expect(page.locator(".grid-cell").filter({ hasText: "99" })).toBeVisible();

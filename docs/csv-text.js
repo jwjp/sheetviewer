@@ -181,12 +181,35 @@
     return { matches, truncated };
   }
 
-  function decodeCsv(buffer) {
+  const ENCODINGS = [
+    "utf-8", "euc-kr", "utf-16le", "utf-16be", "shift_jis", "gb18030", "big5", "windows-1252",
+  ];
+
+  // UTF-16 without a byte order mark leaves a zero in every other byte of ASCII text.
+  function utf16Order(bytes) {
+    const end = Math.min(bytes.length, 4096) & ~1;
+    if (end < 4) return "";
+    let even = 0;
+    let odd = 0;
+    for (let i = 0; i < end; i += 2) {
+      if (bytes[i] === 0) even += 1;
+      if (bytes[i + 1] === 0) odd += 1;
+    }
+    const pairs = end / 2;
+    if (odd > pairs * 0.3 && even < pairs * 0.02) return "utf-16le";
+    if (even > pairs * 0.3 && odd < pairs * 0.02) return "utf-16be";
+    return "";
+  }
+
+  function decodeCsv(buffer, encoding = "") {
     const bytes = new Uint8Array(buffer);
+    if (ENCODINGS.includes(encoding)) return new TextDecoder(encoding).decode(bytes);
     if (bytes[0] === 0xff && bytes[1] === 0xfe)
       return new TextDecoder("utf-16le").decode(bytes);
     if (bytes[0] === 0xfe && bytes[1] === 0xff)
       return new TextDecoder("utf-16be").decode(bytes);
+    const order = utf16Order(bytes);
+    if (order) return new TextDecoder(order).decode(bytes);
     try {
       return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
     } catch {
@@ -196,7 +219,7 @@
 
   function detectDelimiter(text, ext) {
     if (ext === "tsv") return "\t";
-    const sample = text.split(/\r?\n/).slice(0, 8).join("\n");
+    const sample = text.slice(0, 65536).split(/\r\n|\r|\n/).slice(0, 8).join("\n");
     const candidates = [",", "\t", ";", "|"];
     let best = ",",
       bestCount = 0;
@@ -217,12 +240,33 @@
     return best;
   }
 
+  // Excel writes and reads a first line such as "sep=;" as a setting, not as data.
+  function prepareText(buffer, ext, options = {}) {
+    let text = decodeCsv(buffer, options.encoding).replace(/^\uFEFF/, "");
+    const hint = /^"?sep=([^\r\n"])"?(?:\r\n|\r|\n)/i.exec(text);
+    if (hint) text = text.slice(hint[0].length);
+    return { text, delimiter: options.delimiter || hint?.[1] || detectDelimiter(text, ext) };
+  }
+
+  // Reads a plain decimal number, with optional thousands separators, for statistics.
+  function numericText(value) {
+    const text = value.trim();
+    if (!text || text.length > 40) return null;
+    const first = text.charCodeAt(0);
+    // Most text fails on its first character: only + - . and digits can start a number.
+    if (!((first >= 48 && first <= 57) || first === 43 || first === 45 || first === 46)) return null;
+    if (!/^[-+]?(?:\d{1,3}(?:,\d{3})+|\d+)?(?:\.\d+)?(?:[eE][-+]?\d+)?$/.test(text) || !/\d/.test(text))
+      return null;
+    const number = Number(text.replaceAll(",", ""));
+    return Number.isFinite(number) ? number : null;
+  }
+
   function csvField(value) {
     return /[",\r\n]/.test(value) ? `"${value.replaceAll('"', '""')}"` : value;
   }
 
   // Yields CSV text in chunks so a tall sheet does not become one string first.
-  function csvChunks({
+  function* csvChunks({
     rowLimit,
     colLimit,
     hiddenRow = () => false,
@@ -230,15 +274,14 @@
     cellAt,
     rowsPerChunk = 2000,
   }) {
-    const chunks = [];
     let lines = [];
     let pendingBlank = [];
     let started = false;
-    const pushChunk = () => {
-      if (!lines.length) return;
-      chunks.push(`${started ? "" : "\uFEFF"}${lines.join("")}`);
+    const takeChunk = () => {
+      const chunk = `${started ? "" : "\uFEFF"}${lines.join("")}`;
       started = true;
       lines = [];
+      return chunk;
     };
     for (let r = 0; r < rowLimit; r += 1) {
       if (hiddenRow(r)) continue;
@@ -255,13 +298,16 @@
         pendingBlank.push(line);
         continue;
       }
-      lines.push(...pendingBlank, line);
+      for (const blank of pendingBlank) lines.push(blank);
+      lines.push(line);
       pendingBlank = [];
-      if (lines.length >= rowsPerChunk) pushChunk();
+      if (lines.length >= rowsPerChunk) yield takeChunk();
     }
-    pushChunk();
-    return chunks;
+    if (lines.length) yield takeChunk();
   }
 
-  return { csvField, csvChunks, decodeCsv, detectDelimiter, openReader, parseDelimited, textMatches };
+  return {
+    csvField, csvChunks, decodeCsv, detectDelimiter, numericText, openReader, parseDelimited,
+    prepareText, textMatches,
+  };
 });

@@ -4,7 +4,8 @@ import test from "node:test";
 
 const require = createRequire(import.meta.url);
 const XLSX = require("../docs/vendor/xlsx.full.min.js");
-const { openReader, parseDelimited, textMatches } = require("../docs/csv-text.js");
+const csvText = require("../docs/csv-text.js");
+const { openReader, parseDelimited, textMatches } = csvText;
 
 function sheetCells(text, delimiter) {
   const workbook = XLSX.read(text, { type: "string", raw: true, FS: delimiter });
@@ -104,4 +105,22 @@ test("text search lists cells in order and stops at the match cap", () => {
   const capped = textMatches(parsed.rows, "a", { matchCase: false, limit: 1 });
   assert.equal(capped.matches.length, 1);
   assert.equal(capped.truncated, true);
+});
+
+test("text without a byte order mark, a separator line, and a chosen encoding are read", () => {
+  const utf16 = new Uint8Array(Buffer.from("name,qty\r\na,1\r\n", "utf16le"));
+  assert.equal(csvText.decodeCsv(utf16.buffer), "name,qty\r\na,1\r\n");
+  const hinted = csvText.prepareText(new TextEncoder().encode("sep=;\r\na,b;c\r\n").buffer, "csv");
+  assert.deepEqual(hinted, { text: "a,b;c\r\n", delimiter: ";" });
+  const latin = new Uint8Array([0x63, 0x61, 0x66, 0xe9]).buffer;
+  assert.equal(csvText.prepareText(latin, "csv", { encoding: "windows-1252" }).text, "café");
+  const chosen = csvText.prepareText(new TextEncoder().encode("a,b|c").buffer, "csv", { delimiter: "|" });
+  assert.equal(chosen.delimiter, "|");
+});
+
+test("only plain numbers count toward statistics", () => {
+  for (const [text, number] of [["12", 12], [" -1,234.5 ", -1234.5], ["1e3", 1000], [".5", 0.5], ["+7", 7]])
+    assert.equal(csvText.numericText(text), number, text);
+  for (const text of ["", "-", ".", "1,23", "2026-12-29", "12 kg", "0x10", "Infinity", "e5"])
+    assert.equal(csvText.numericText(text), null, text);
 });

@@ -38,5 +38,31 @@
     };
   }
 
-  return { indexAtOffset, columnWindow };
+  // Browsers cap how tall an element can be, so a very tall sheet is laid out in
+  // a shorter scroll area. Both ends map one to one, and the middle is stretched.
+  function scrollScale(total, view, max, edge = 100000) {
+    const contentEnd = Math.max(0, total - view);
+    if (total <= max) {
+      return { height: total, scaled: false, toContent: (y) => y, toScroll: (y) => y };
+    }
+    const scrollEnd = Math.max(1, max - view);
+    const zone = Math.min(edge, scrollEnd / 4);
+    const ratio = (contentEnd - 2 * zone) / (scrollEnd - 2 * zone);
+    return {
+      height: max,
+      scaled: true,
+      toContent(y) {
+        if (y <= zone) return Math.max(0, y);
+        if (y >= scrollEnd - zone) return Math.min(contentEnd, contentEnd - (scrollEnd - y));
+        return zone + (y - zone) * ratio;
+      },
+      toScroll(y) {
+        if (y <= zone) return Math.max(0, y);
+        if (y >= contentEnd - zone) return Math.min(scrollEnd, scrollEnd - (contentEnd - y));
+        return zone + (y - zone) / ratio;
+      },
+    };
+  }
+
+  return { indexAtOffset, columnWindow, scrollScale };
 });

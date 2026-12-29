@@ -159,6 +159,31 @@
     M11: "November",
     M12: "December",
   };
+  const DYNAMIC_FILTERS_KO = {
+    aboveAverage: "평균 초과",
+    belowAverage: "평균 미만",
+    tomorrow: "내일",
+    today: "오늘",
+    yesterday: "어제",
+    nextWeek: "다음 주",
+    thisWeek: "이번 주",
+    lastWeek: "지난주",
+    nextMonth: "다음 달",
+    thisMonth: "이번 달",
+    lastMonth: "지난달",
+    nextQuarter: "다음 분기",
+    thisQuarter: "이번 분기",
+    lastQuarter: "지난 분기",
+    nextYear: "내년",
+    thisYear: "올해",
+    lastYear: "작년",
+    yearToDate: "올해 현재까지",
+    Q1: "1분기",
+    Q2: "2분기",
+    Q3: "3분기",
+    Q4: "4분기",
+    ...Object.fromEntries(Array.from({ length: 12 }, (_, index) => [`M${index + 1}`, `${index + 1}월`])),
+  };
 
   function children(node, name) {
     return Array.from(node?.children || []).filter((item) => item.localName === name);
@@ -194,9 +219,10 @@
     return `${items.slice(0, -1).join(", ")}, or ${items.at(-1)}`;
   }
 
-  function headerLabel(sheet, row, col) {
+  function headerLabel(sheet, row, col, korean) {
     const cell = sheet?.[`${columnName(col)}${row + 1}`];
-    return cleanFilterText(cell?.w ?? cell?.v ?? "") || `Column ${columnName(col)}`;
+    return cleanFilterText(cell?.w ?? cell?.v ?? "") ||
+      (korean ? `${columnName(col)}열` : `Column ${columnName(col)}`);
   }
 
   function dateGroupText(item) {
@@ -217,9 +243,9 @@
     return text;
   }
 
-  function valueList(filters) {
+  function valueList(filters, korean) {
     const items = [];
-    if (flagSet(filters.getAttribute("blank"))) items.push("blank");
+    if (flagSet(filters.getAttribute("blank"))) items.push(korean ? "빈 칸" : "blank");
     for (const item of children(filters, "filter")) {
       const text = cleanFilterText(item.getAttribute("val"));
       if (text) items.push(text);
@@ -230,9 +256,21 @@
     }
     if (items.length > 4) {
       const extra = items.length - 3;
+      if (korean) return `${items.slice(0, 3).join(", ")} 외 ${extra}개`;
       return joinOr([...items.slice(0, 3), `${extra} more`]);
     }
-    return joinOr(items);
+    return korean ? items.join(", ") : joinOr(items);
+  }
+
+  function customClauseKo(filter) {
+    const words = {
+      notEqual: "아님",
+      greaterThan: "초과",
+      greaterThanOrEqual: "이상",
+      lessThan: "미만",
+      lessThanOrEqual: "이하",
+    };
+    return `${cleanFilterText(filter.getAttribute("val"))} ${words[filter.getAttribute("operator")] || ""}`.trim();
   }
 
   function customClause(filter) {
@@ -248,11 +286,40 @@
     return `${phrase} ${cleanFilterText(filter.getAttribute("val"))}`.trim();
   }
 
-  function describeColumn(sheet, range, column) {
+  function describeColumnKo(column, header) {
+    const filters = child(column, "filters");
+    if (filters) {
+      const list = valueList(filters, true);
+      return list ? `${header}: ${list}` : "";
+    }
+    const custom = child(column, "customFilters");
+    if (custom) {
+      const clauses = children(custom, "customFilter").map(customClauseKo).filter(Boolean);
+      return clauses.length
+        ? `${header}: ${clauses.join(flagSet(custom.getAttribute("and")) ? " 그리고 " : " 또는 ")}`
+        : "";
+    }
+    const top = child(column, "top10");
+    if (top) {
+      const which = top.getAttribute("top") == null || flagSet(top.getAttribute("top")) ? "상위" : "하위";
+      return `${header}: ${which} ${top.getAttribute("val") || ""}${flagSet(top.getAttribute("percent")) ? "%" : "개"}`;
+    }
+    const dynamic = child(column, "dynamicFilter");
+    if (dynamic) return `${header}: ${DYNAMIC_FILTERS_KO[dynamic.getAttribute("type")] || "동적 필터"}`;
+    const color = child(column, "colorFilter");
+    if (color) {
+      const font = color.getAttribute("cellColor") === "0" || color.getAttribute("cellColor") === "false";
+      return `${header}: ${font ? "글꼴 색" : "채우기 색"} 필터`;
+    }
+    return child(column, "iconFilter") ? `${header}: 아이콘 필터` : "";
+  }
+
+  function describeColumn(sheet, range, column, korean) {
     const colId = Number(column.getAttribute("colId"));
     // colId counts from the first column of the filter, not from column A.
     const col = range.s.c + (Number.isFinite(colId) ? colId : 0);
-    const header = headerLabel(sheet, range.s.r, col);
+    const header = headerLabel(sheet, range.s.r, col, korean);
+    if (korean) return describeColumnKo(column, header);
     const filters = child(column, "filters");
     if (filters) {
       const list = valueList(filters);
@@ -285,14 +352,15 @@
     return "";
   }
 
-  function describeFilter(sheet, filter, range) {
+  function describeFilter(sheet, filter, range, language = "en") {
+    const korean = language === "ko";
     const parts = [];
     for (const column of children(filter, "filterColumn")) {
       if (!columnIsFiltering(column)) continue;
-      const text = describeColumn(sheet, range, column);
+      const text = describeColumn(sheet, range, column, korean);
       if (text) parts.push(text);
     }
-    return parts.join(", and ");
+    return parts.join(korean ? ", " : ", and ");
   }
 
   function viewHiddenRows(rowCount, colCount, query, textAt) {

@@ -8,7 +8,7 @@ The app opens in Korean and can switch to English. That choice stays on this dev
 
 ## Use Sheetview
 
-Download the Windows installer from [GitHub Releases](https://github.com/jwjp/sheetviewer/releases), or open `docs/index.html` or the [online viewer](https://jwjp.github.io/sheetviewer/) in a browser. Choose a file or drag it onto the window. The installed app works offline and requires WebView2, which is usually present on Windows 10/11. The installer can prompt for WebView2 if it is missing.
+Download the Windows installer from [GitHub Releases](https://github.com/jwjp/sheetviewer/releases), or open `docs/index.html` or the [online viewer](https://jiwon.io/sheetviewer/) in a browser. Choose a file or drag it onto the window. The installed app works offline and requires WebView2, which is usually present on Windows 10/11. The installer can prompt for WebView2 if it is missing.
 
 The Windows installer registers Sheetview as an **Open with** option for `.csv`, `.tsv`, `.xlsx`, `.xls`, `.xlsm`, `.xlsb`, `.ods`, and `.cell`. To open a document by double-clicking it, right-click the file, choose **Open with → Choose another app → Sheetview**, and select **Always** if you want Sheetview to be the default for that extension. Installation keeps the existing default app. Opening a file this way starts a new Sheetview window.
 
@@ -34,10 +34,10 @@ We audited 95 valid `.cell` documents in a HanCell 2016 folder. Every document's
 - Export the displayed values of the current sheet as CSV, or print the used range in pages
 - Filter rows in this view without changing the file
 - Remember the last sheet, zoom, and view filter for recent files on this device. The Windows app reopens a file it recorded. The browser asks you to choose the file again
-- Show the count, sum, and average of a selected range
+- Show the count, sum, and average of a selected range, including numbers in CSV files, with the minimum and maximum in its tooltip
 - Keep frozen panes visible while scrolling, or freeze the rows above and columns to the left of the selected cell
 - Go to a cell, range, sheet, or defined name, and zoom the sheet from 50% to 200%
-- Jump along filled cells with Ctrl+arrow, and move to the first or last used cell with Ctrl+Home and Ctrl+End
+- Jump along filled cells with Ctrl+arrow, move to the first or last used cell with Ctrl+Home and Ctrl+End, and move by a screen with Page Up and Page Down
 - Open web and email links, follow links to other cells, and read cell notes and comment threads
 - Say when a sheet contains a pivot table, and keep its saved values on the grid
 - Scroll large sheets with virtualized rows and columns
@@ -47,14 +47,48 @@ We audited 95 valid `.cell` documents in a HanCell 2016 folder. Every document's
 - Name the kept values when a filter is hiding rows, and show those rows again without changing the file
 - Show stored formulas on the grid for the current sheet without changing the file
 - Calculate stored formulas for this session without changing the file. Saved values stay on screen until Calculate is turned on, and that choice is not remembered
-- Detect common CSV delimiters and Korean text encodings
+- Detect common CSV delimiters and Korean text encodings, or choose them by hand
+- Read a file again after it has changed on disk, with F5 in the Windows app
 - Use the web version without installing anything, or use the Windows app offline
 - Open a supported file from Windows Explorer with Sheetview
 - Download verified app updates automatically and install them from the app
 
-Files are limited to 30 MB. Workbooks display up to the first 100,000 rows and 1,024 columns. CSV, TSV, and TXT files display up to the first 1,000,000 rows and 1,024 columns. The grid shows the values saved in the file until Calculate is turned on. Calculate recomputes stored formulas for the current session from the saved inputs. It does not change the file or those saved values, and the next time the file opens the saved values are shown again. A formula the viewer cannot calculate keeps its saved value, and the app says so. While Calculate is on and Formulas is off, the grid, find, copy, export, and the view filter use the calculated text, and selection statistics use the calculated numbers. Formulas shows the stored formula text on the current sheet for this session and does not change the file. Find and copy then use that formula text, while selection statistics still use the saved numbers. Find searches every sheet, starting on the current one, unless Find options limits it to this sheet, a whole cell, or the same case. It opens a match on another sheet without changing the file. Rows and columns hidden in the file stay off the grid. Collapsed row and column groups stay collapsed, and expanding a group leaves rows and columns that were hidden on their own still hidden. If a filter is hiding rows, the sheet says how many and names the kept values, such as Name is Keep. A long list shows the first values and how many more. Show hidden brings every concealed row and column back for the current session and does not change the file. Selection statistics and copied values still include those cells. Frozen panes saved in XLSX, XLSM, XLS, ODS, and HanCell files stay fixed while scrolling, and Freeze pins panes for the current session without changing the file. Up to 80 rows and 40 columns stay frozen. Zoom only changes the current view. Links open in a browser when they are http, https, or mailto addresses; other links, including links to local files, stay closed. Cell notes and threaded comments are shown as stored in the file. Replies stay in order, and a resolved thread is marked. The file is not changed. Charts show a saved preview image when the file contains one. Otherwise a bar, line, or pie chart is drawn from cached series values, and a bar or line chart shows a cached axis title when the file stores one; 3D and doughnut charts are drawn flat. Other chart types, and charts without those cached values, stay a labeled box. Chart formulas are not calculated. A sheet with a pivot table names the pivot, its range, and its source. The grid keeps the saved pivot values. The pivot is not rebuilt and the file is not changed. Formula conditional formatting is applied when the formula is a comparison, `AND`, `OR`, `NOT`, `ISBLANK`, `LEN`, `EXACT`, or arithmetic the viewer can read. Relative references move with the formatted cell, and absolute references stay fixed. Other formulas, textless shapes, a full Excel page layout, and exact Excel rendering are not supported. Print view prints the visible used range in pages of 32 rows and 8 columns, up to 40 pages, and says when later pages are left out. Export CSV writes the displayed values of visible cells in pieces and does not write formatting. The Windows app stops an export at 512 MB. Pattern fills and conditional icon sets are approximations. Formatting in XLS, XLSB, ODS, and HanCell files depends on what the bundled parser exposes; HanCell layout remains simplified. XLS and XLSB keep notes and hidden columns that the parser stores. Hidden rows in XLS, and hidden rows, hidden columns, and frozen panes in ODS, are read from the file when the parser leaves them out. A view filter hides rows that do not contain the typed text for this session and does not change the file. Recent files on this device remember the last sheet, zoom, and that filter. The Windows app stores only the path of a file it opened and reads that path again from the recent list. The browser stores the same view as a hint and asks you to choose the file again. Macros are never executed.
+## Limits and behavior
 
-Copying is limited to 500,000 cells at a time because clipboard text must be assembled synchronously; larger ranges could freeze the app or use excessive memory. Selection itself is not limited to 500,000 cells. Copy smaller ranges in multiple passes when needed. Clipboard output contains displayed values and positions, not cell formatting.
+**Size**
+
+- Files up to 30 MB. Workbooks show the first 100,000 rows and 1,024 columns. CSV, TSV, and TXT files show the first 1,000,000 rows and 1,024 columns.
+- Copy takes up to 500,000 cells at a time, because the clipboard text is built in one step. Selecting more is fine. Copied text holds displayed values, not formatting.
+- Export CSV writes the displayed values of visible cells without formatting. The Windows app stops at 512 MB, and replaces an existing file only when the export is complete.
+- Print covers the visible used range in pages of 32 rows and 8 columns, up to 40 pages, and says when later pages are left out.
+
+**Formulas**
+
+- The grid shows the values saved in the file until Calculate is turned on. Calculate works from the saved inputs for the current session only, and turning it on again after reopening the file is up to you.
+- A formula the viewer cannot calculate keeps its saved value, and the app says so. This includes circular references, `SUBTOTAL`, `AGGREGATE`, `OFFSET`, `INDIRECT`, and spilled arrays.
+- While Calculate is on and Formulas is off, the grid, find, copy, export, the row filter, and selection statistics use the calculated results. While Formulas is on, statistics use the saved numbers.
+
+**Hidden rows, filters, and panes**
+
+- Rows and columns hidden in the file, and collapsed groups, stay off the grid until you show them. Copy and statistics still include them.
+- The row filter hides rows that do not contain the typed text in this view only.
+- Up to 80 rows and 40 columns stay frozen.
+
+**Formatting, charts, and links**
+
+- Charts use the saved preview image, or a flat bar, line, or pie drawing of the cached values. Other charts are a labeled box.
+- Formula rules in conditional formatting are applied when they are comparisons, `AND`, `OR`, `NOT`, `ISBLANK`, `LEN`, `EXACT`, or arithmetic. Pattern fills and icon sets are approximations.
+- Formatting in XLS, XLSB, ODS, and HanCell files depends on what the bundled parser exposes.
+- Only http, https, and mailto links open. Macros never run. Password-protected files are not opened.
+
+**CSV files**
+
+- The encoding and delimiter are detected, and can be chosen by hand when the guess is wrong. A first line such as `sep=;` is read as a setting.
+- Values stay as text exactly as stored. Statistics read plain numbers such as `1,234.5`.
+
+**Recent files**
+
+- The last sheet, zoom, and row filter of the eight most recent files are kept on this device, and Clear list removes them. The Windows app stores the paths of files it opened and reads only those paths again. The browser asks you to choose the file again.
 
 ## Run locally
 
@@ -97,11 +131,11 @@ GitHub Pages serves the `docs` directory from `main`. Pushing changes to `docs` 
 
 ## Development
 
-The interface uses static HTML, CSS, and JavaScript with a Tauri 2 desktop shell. `docs/index.html` defines the page, `docs/style.css` styles it, and `docs/app.js` handles file parsing and grid rendering. Shared address, copy, outline, filter, and pivot helpers live in `docs/sheet-logic.js`. Windows app settings are in `src-tauri/tauri.conf.json`. Check both the web and installed app after changing the interface.
+The interface uses static HTML, CSS, and JavaScript with a Tauri 2 desktop shell. `docs/index.html` defines the page, `docs/style.css` styles it, and `docs/app.js` handles file parsing and grid rendering. Shared address, copy, outline, filter, and pivot helpers live in `docs/sheet-logic.js`. `docs/formula-calc.js` evaluates formulas, and `docs/formula-functions.js` adds the worksheet functions that the bundled parser lacks. Windows app settings are in `src-tauri/tauri.conf.json`. Check both the web and installed app after changing the interface.
 
 Write code comments and primary documentation in English. Keep Korean translations in the corresponding `.ko.md` files.
 
-Run `npm test` before submitting a change. The tests build small spreadsheet packages and check formatting, formula conditional rules, drawings, filters, frozen panes, validation, and sheet visibility. They also check the shared address, copy, outline, filter, and pivot helpers, plus search indexing, print pages, the view filter, and XLS, XLSB, and ODS hints. `npm run test:browser` opens a workbook, searches it, freezes a cell, and filters rows. To audit a directory of HanCell files, run `node scripts/audit-cell.mjs "path/to/folder"`. The report includes document, sheet, and formula counts and open errors without printing cell values.
+Run `npm test` before submitting a change. The tests build small spreadsheet packages and check formatting, formula conditional rules, drawings, filters, frozen panes, validation, and sheet visibility. They also check the shared address, copy, outline, filter, and pivot helpers, plus search indexing, print pages, the view filter, and XLS, XLSB, and ODS hints. `npm run test:browser` drives the page in Chromium, including a million-row file. It needs `npx playwright install chromium` once. To audit a directory of HanCell files, run `node scripts/audit-cell.mjs "path/to/folder"`. The report includes document, sheet, and formula counts and open errors without printing cell values.
 
 Spreadsheet parsing uses [SheetJS Community Edition 0.20.3](https://docs.sheetjs.com/docs/miscellany/formats/). Its browser bundle is included at `docs/vendor/xlsx.full.min.js`, with the Apache-2.0 license at `docs/vendor/LICENSE.sheetjs.txt`.
 
@@ -113,4 +147,4 @@ For reproducible bugs, attach a sample with sensitive information removed. HanCe
 
 ## License
 
-Sheetview is released under the [MIT license](LICENSE). The bundled SheetJS code is licensed under Apache-2.0.
+Sheetview is released under the [MIT license](LICENSE). The bundled SheetJS code is licensed under Apache-2.0, and fast-formula-parser under MIT.

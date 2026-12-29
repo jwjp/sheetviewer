@@ -54,3 +54,123 @@ test("a formula the engine cannot calculate keeps its saved value", () => {
   assert.equal(sheet.A1.v, 1);
   assert.equal(sheet.A2.v, 7);
 });
+
+function sheetOf(cells, ref) {
+  return { SheetNames: ["S"], Sheets: { S: { "!ref": ref, ...cells } } };
+}
+
+test("a range that runs past the used rows keeps its first row", () => {
+  const session = engine(sheetOf({
+    A1: { t: "n", v: 100 },
+    A2: { t: "n", v: 1 },
+    A3: { t: "n", v: 2 },
+    B1: { t: "n", v: 0, f: "SUM(A2:A100)" },
+    B2: { t: "n", v: 0, f: "SUM(A2:A1048576)" },
+    B3: { t: "n", v: 0, f: "SUM(A:A)" },
+  }, "A1:B3"));
+  assert.equal(session.text("S", 0, 1), "3");
+  assert.equal(session.text("S", 1, 1), "3");
+  assert.equal(session.text("S", 2, 1), "103");
+});
+
+test("a long dependency chain is calculated from either end", () => {
+  const cells = { A1: { t: "n", v: 1 } };
+  for (let r = 2; r <= 3000; r += 1) cells[`A${r}`] = { t: "n", v: 0, f: `A${r - 1}+1` };
+  cells.B1 = { t: "n", v: 0, f: "IFERROR(A3000,0)" };
+  const session = engine(sheetOf(cells, "A1:B3000"));
+  assert.equal(session.text("S", 0, 1), "3000");
+  assert.equal(session.fallbackCount(), 0);
+});
+
+test("a function reads arguments that are formulas themselves", () => {
+  const session = engine(sheetOf({
+    A1: { t: "n", v: 2 },
+    B1: { t: "n", v: 0, f: "SUM(A1,3)" },
+    C1: { t: "n", v: 0, f: "ROUND(SUM(B1,AVERAGE(B1,A1)),1)" },
+    D1: { t: "n", v: 0, f: "IF(MAX(B1:C1)>5,SUM(B1:C1),0)" },
+  }, "A1:D1"));
+  assert.equal(session.text("S", 0, 3), "13.5");
+  assert.equal(session.fallbackCount(), 0);
+});
+
+test("a long circular chain keeps its saved values", () => {
+  const cells = {};
+  for (let r = 1; r <= 200; r += 1) cells[`A${r}`] = { t: "n", v: 7, f: `A${(r % 200) + 1}+1` };
+  const session = engine(sheetOf(cells, "A1:A200"));
+  assert.equal(session.text("S", 0, 0), null);
+  assert.equal(session.text("S", 120, 0), null);
+});
+
+test("very small results are not rounded to zero", () => {
+  const session = engine(sheetOf({ A1: { t: "n", v: 0, f: "1/4000000000000" } }, "A1:A1"));
+  assert.equal(session.text("S", 0, 0), "2.5E-13");
+});
+
+test("common functions missing from the parser are calculated", () => {
+  const rows = [
+    ["fruit", "qty", "price"],
+    ["apple", 5, 1.5],
+    ["pear", 2, 2],
+    ["Apple pie", 9, 12],
+    ["plum", 2, null],
+    ["", null, null],
+  ];
+  const cells = {};
+  rows.forEach((row, r) => row.forEach((value, c) => {
+    if (value != null) cells[`${"ABC"[c]}${r + 1}`] = { t: typeof value === "number" ? "n" : "s", v: value };
+  }));
+  cells.D1 = { t: "e", v: 42, w: "#N/A" };
+  const expected = {
+    "MAX(B2:B6)": "9",
+    "MIN(B2:B6,1)": "1",
+    "MAX(A2:A5)": "0",
+    "MEDIAN(B2:B5)": "3.5",
+    "MODE(B2:B5)": "2",
+    "LARGE(B2:B5,2)": "5",
+    "SMALL(B2:B5,3)": "5",
+    "LARGE(B2:B5,9)": "#NUM!",
+    "RANK(5,B2:B5)": "2",
+    "RANK(2,B2:B5,1)": "1",
+    "QUARTILE(B2:B5,1)": "2",
+    "PERCENTILE(B2:B5,0.9)": "7.8",
+    "ROUND(STDEV(B2:B5),4)": "3.3166",
+    "VAR.P(B2:B5)": "8.25",
+    "COUNTA(A1:C6)": "14",
+    "COUNTBLANK(C2:C6)": "2",
+    'COUNTIFS(A2:A6,"apple*",B2:B6,">5")': "1",
+    'SUMIFS(B2:B6,A2:A6,"<>pear",C2:C6,"<=12")': "14",
+    'AVERAGEIFS(B2:B6,A2:A6,"none")': "#DIV/0!",
+    'MAXIFS(C2:C6,B2:B6,2)': "2",
+    'MATCH("PEAR",A2:A6,0)': "2",
+    "MATCH(4,{1,3,5},1)": "2",
+    'MATCH("none",A2:A6,0)': "#N/A",
+    'INDEX(B2:B6,MATCH("plum",A2:A6,0))': "2",
+    'XLOOKUP("pear",A2:A6,C2:C6)': "2",
+    'XLOOKUP("none",A2:A6,C2:C6,"missing")': "missing",
+    "XLOOKUP(6,B2:B5,A2:A5,,-1)": "apple",
+    "LOOKUP(4,{1,3,5},{10,30,50})": "30",
+    'SWITCH(B3,1,"one",2,"two","other")': "two",
+    'SUBSTITUTE("a-b-c","-","+",2)': "a-b+c",
+    'TEXTJOIN(", ",TRUE,A2:A6)': "apple, pear, Apple pie, plum",
+    'UPPER("abc")': "ABC",
+    "ROUND(PMT(0.05/12,60,10000),2)": "-188.71",
+    "SUM(D1,1)": "#N/A",
+    "IFERROR(D1,7)": "7",
+    "IFERROR(MAX(D1:D2),3)": "3",
+  };
+  const formulas = Object.keys(expected);
+  formulas.forEach((formula, index) => { cells[`F${index + 1}`] = { t: "n", v: -1, f: formula }; });
+  const session = engine(sheetOf(cells, `A1:F${formulas.length}`));
+  for (const [index, formula] of formulas.entries())
+    assert.equal(session.text("S", index, 5), expected[formula], formula);
+});
+
+test("a formula with an unsupported case keeps its saved value even inside IFERROR", () => {
+  const session = engine(sheetOf({
+    A1: { t: "n", v: 1 },
+    B1: { t: "n", v: 5, f: "SUBTOTAL(9,A1:A3)" },
+    B2: { t: "n", v: 6, f: "IFERROR(SUBTOTAL(9,A1:A3),0)" },
+    B3: { t: "n", v: 7, f: "IFERROR(COUNTIFS(A1:A3,\">2026-01-01\"),0)" },
+  }, "A1:B3"));
+  for (const row of [0, 1, 2]) assert.equal(session.text("S", row, 1), null);
+});

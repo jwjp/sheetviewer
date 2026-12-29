@@ -98,6 +98,7 @@ test("filter sentences name the kept values", () => {
     ]),
   ]);
   assert.equal(logic.describeFilter(sheet, many, range), "Name is blank, Keep, Drop, or 2 more");
+  assert.equal(logic.describeFilter(sheet, many, range, "ko"), "Name: 빈 칸, Keep, Drop 외 2개");
 
   const custom = element("autoFilter", {}, [
     element("filterColumn", { colId: "1" }, [
@@ -108,6 +109,7 @@ test("filter sentences name the kept values", () => {
     ]),
   ]);
   assert.equal(logic.describeFilter(sheet, custom, range), "Amount is greater than 10 and is less than 20");
+  assert.equal(logic.describeFilter(sheet, custom, range, "ko"), "Amount: 10 초과 그리고 20 미만");
 
   const top = element("autoFilter", {}, [
     element("filterColumn", { colId: "1" }, [
@@ -122,6 +124,7 @@ test("filter sentences name the kept values", () => {
     ]),
   ]);
   assert.equal(logic.describeFilter(sheet, month, range), "Name is January");
+  assert.equal(logic.describeFilter(sheet, month, range, "ko"), "Name: 1월");
 });
 
 test("pivot ranges keep a single cell or a rectangle", () => {

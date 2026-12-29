@@ -1,11 +1,15 @@
 // Hidden rows, frozen panes, and formatting that SheetJS does not copy onto the sheet.
-// XLS comes from BIFF records. ODS comes from the package XML.
+// XLS comes from BIFF records, XLSB from the same kind of records in a package. ODS comes from the package XML.
 // Loaded as a classic script in the browser and as CommonJS from node:test.
 (function (root, factory) {
-  const api = factory(typeof require === "function" ? require("./legacy-styles.js") : root.LegacyStyles);
-  if (typeof module === "object" && module.exports) module.exports = api;
+  const node = typeof module === "object" && module.exports;
+  const part = (file, name) => (node ? require(file) : root[name]);
+  const api = factory(part("./legacy-styles.js", "LegacyStyles"), part("./xls-rules.js", "XlsRules"), part("./xlsb-parts.js", "XlsbParts"),
+    part("./xls-objects.js", "XlsObjects"),
+    part("./ods-parts.js", "OdsParts"));
+  if (node) module.exports = api;
   else root.BinarySheet = api;
-})(typeof globalThis !== "undefined" ? globalThis : this, function (LegacyStyles) {
+})(typeof globalThis !== "undefined" ? globalThis : this, function (LegacyStyles, XlsRules, XlsbParts, XlsObjects, OdsParts) {
   "use strict";
 
   const MAX_REPEAT = 100000;
@@ -99,13 +103,19 @@
   }
 
   function applyBiffStyles(workbook, data) {
-    const styles = LegacyStyles.biffStyles(data);
+    const styles = LegacyStyles.biffStyles(data, {
+      rules: XlsRules.collector, objects: XlsObjects.collector, chart: XlsObjects.sheetChart, pictures: XlsObjects.readPictures,
+    });
     const places = sheetPlaces(data);
     if (places.length !== workbook.SheetNames.length) return;
     places.forEach((place, index) => {
       const sheet = workbook.Sheets[workbook.SheetNames[index]];
-      if (sheet && styles.has(place)) sheet["!styles"] = styles.get(place);
+      if (!sheet || !styles.has(place)) return;
+      const { objects, ...found } = styles.get(place);
+      sheet["!styles"] = found;
+      if (objects) sheet["!drawings"] = objects;
     });
+    workbook.pictures = styles.pictures;
   }
 
   function applyBiff(workbook) {
@@ -224,13 +234,23 @@
     applyHints(workbook, hints);
   }
 
-  async function inflateRaw(input) {
+  async function inflateRaw(input, format = "deflate-raw") {
     if (typeof DecompressionStream !== "function") return null;
-    const stream = new Blob([bytesOf(input)]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+    const stream = new Blob([bytesOf(input)]).stream().pipeThrough(new DecompressionStream(format));
     return new Uint8Array(await new Response(stream).arrayBuffer());
   }
 
-  async function zipText(input, names) {
+  /** Metafiles are compressed inside XLS files. */
+  async function unpackPictures(pictures) {
+    for (const picture of pictures || []) {
+      if (!picture?.packed) continue;
+      picture.packed = false;
+      picture.data = await inflateRaw(picture.data, "deflate").catch(() => null);
+    }
+  }
+
+  /** The bytes of the named files in a package. */
+  async function zipFiles(input, names) {
     const data = bytesOf(input);
     const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
     let end = -1;
@@ -266,9 +286,13 @@
         raw = await inflateRaw(compressed);
         if (!raw) continue;
       } else if (method !== 0) continue;
-      found.set(name, new TextDecoder().decode(raw));
+      found.set(name, raw);
     }
     return found;
+  }
+
+  async function zipText(input, names) {
+    return new Map(Array.from(await zipFiles(input, names), ([name, raw]) => [name, new TextDecoder().decode(raw)]));
   }
 
   function applyOdsStyles(workbook, content, shared) {
@@ -277,7 +301,7 @@
       const [, letters, row] = /([A-Z]+)(\d+)$/.exec(sheet["!ref"] || "") || [, "", 0];
       return { rows: Number(row), cols: Array.from(letters).reduce((sum, letter) => sum * 26 + letter.charCodeAt(0) - 64, 0) };
     });
-    LegacyStyles.odsStyles(content, shared, sizes).forEach((found, index) => {
+    LegacyStyles.odsStyles(content, shared, sizes, OdsParts.rulesOf).forEach((found, index) => {
       if (!sheets[index]) return;
       sheets[index]["!styles"] = found;
       if (found.widths.length) sheets[index]["!cols"] = Array.from(found.widths, (width) => (width ? { wpx: width } : {}));
@@ -291,11 +315,24 @@
     if (!content) return;
     applyOdsStyles(workbook, content, shared);
     applyOdsHints(workbook, odsSheetHints(content, settings));
+    const paths = OdsParts.neededPaths(content);
+    const [body] = Array.from(content.getElementsByTagName("*")).filter((node) => node.localName === "spreadsheet");
+    const tables = Array.from(body?.childNodes || []).filter((node) => node.localName === "table");
+    const { sheets, pictures } = OdsParts.objectsOf(tables, await zipFiles(input, paths), parseXml, LegacyStyles.odsStyleBook(content, shared).property);
+    sheets.forEach((drawings, index) => {
+      const sheet = workbook.Sheets[workbook.SheetNames[index]];
+      if (sheet) sheet["!drawings"] = drawings;
+    });
+    workbook.pictures = pictures;
   }
 
   async function prepare(workbook, input, kind) {
     try {
-      if (kind === "xls") applyBiff(workbook);
+      if (kind === "xls") {
+        applyBiff(workbook);
+        await unpackPictures(workbook.pictures);
+      }
+      if (kind === "xlsb") XlsbParts.addParts(workbook?.files);
       // A worker cannot read XML, so the page does this part.
       if (kind === "ods" && input && typeof DOMParser !== "undefined") await applyOds(workbook, input);
     } catch (error) {

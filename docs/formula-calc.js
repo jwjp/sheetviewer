@@ -170,7 +170,7 @@
       const cached = cacheOf(name).get(cellKey(row, col));
       if (cached) return cached;
       const cell = cellAt(name, row, col);
-      const formula = formulaOf(cell);
+      const formula = options.saved ? "" : formulaOf(cell);
       if (!formula) return { value: rawValue(cell), fallback: false };
       const key = `${name}\0${row}\0${col}`;
       if (visiting.has(key)) throw new Circular();
@@ -367,7 +367,7 @@
       if (!target || target.busy) throw unsupported();
       target.busy = true;
       try {
-        return evaluate(target.tree, { ...place, mode: ARRAY });
+        return evaluate(target.tree, { ...place, mode: ARRAY, shift: null });
       } finally {
         target.busy = false;
       }
@@ -402,7 +402,20 @@
       return new Ref(table.sheet, Math.min(...parts.map((part) => part[0])), c1, Math.max(...parts.map((part) => part[1])), c2);
     }
 
-    function cells({ sheet, r1, c1, r2, c2 }, place) {
+    // The rule of a conditional format is written for one cell and moves with the others.
+    // What leaves the sheet on one side comes back on the other, as in Excel.
+    function moved(tree, { down, right }) {
+      const turn = (value, by, size) => ((((value - 1 + by) % size) + size) % size) + 1;
+      const at = (side) => {
+        if (!tree.moves[side]) return tree[side];
+        return side[0] === "r" ? turn(tree[side], down, LAST_ROW) : turn(tree[side], right, LAST_COL);
+      };
+      const [r1, r2, c1, c2] = ["r1", "r2", "c1", "c2"].map(at);
+      return { sheet: tree.sheet, r1: Math.min(r1, r2), r2: Math.max(r1, r2), c1: Math.min(c1, c2), c2: Math.max(c1, c2) };
+    }
+
+    function cells(tree, place) {
+      const { sheet, r1, c1, r2, c2 } = place.shift ? moved(tree, place.shift) : tree;
       const make = (name) => new Ref(name, r1, c1, r2, c2);
       if (!sheet.includes(":")) return make(resolveSheet(sheet, place.sheet));
       // Sheet1:Sheet3!A1 is the same cell on every sheet in between.
@@ -663,11 +676,13 @@
         } catch {
           return FormulaError.REF;
         }
+        // The text names the cells themselves, so nothing in it moves.
+        const still = { ...place, shift: null };
         if (tree.type === "name" || tree.type === "table") {
-          const value = evaluate(tree, place);
+          const value = evaluate(tree, still);
           return value instanceof Ref ? value : FormulaError.REF;
         }
-        return tree.type === "ref" ? evaluate(tree, place) : FormulaError.REF;
+        return tree.type === "ref" ? evaluate(tree, still) : FormulaError.REF;
       },
       SUBTOTAL([codeTree, ...trees], place) {
         const code = Math.trunc(oneNumber(codeTree, place, 0));
@@ -710,9 +725,37 @@
       return typeof value === "number" ? value : null;
     }
 
+    const rules = new Map();
+
+    /**
+     * The value of a formula that is not in a cell, such as the rule of a conditional
+     * format: written for the cell `origin` and read at another one, all counted from 0.
+     * Gives undefined when the formula is not supported.
+     */
+    function rule(source, name, origin, row, col) {
+      try {
+        if (!rules.has(source)) {
+          rules.set(source, null);
+          rules.set(source, FormulaParser.parse(String(source).trim().replace(/^=/, "")));
+        }
+        const tree = rules.get(source);
+        if (!tree) return undefined;
+        const place = {
+          sheet: name, row: row + 1, col: col + 1, mode: ARRAY, shift: { down: row - origin.r, right: col - origin.c },
+        };
+        return first(settle(evaluate(tree, place), place));
+      } catch (error) {
+        return isError(error) ? error : undefined;
+      }
+    }
+
     return {
       text,
       number,
+      rule,
+      valueAt: (name, row, col) => rawValue(cellAt(name, row + 1, col + 1)),
+      order,
+      isError,
       fallbackCount: () => fallbacks,
     };
   }

@@ -177,6 +177,44 @@ test("a protected workbook asks for its password", async ({ page }) => {
   await expect(page.locator("#fileName")).toHaveText("free.xlsx");
 });
 
+test("a HanCell file with a password of the Office kind opens", async ({ page }) => {
+  const plain = workbookFile("secret.cell", { Data: [["hancell", 1]] });
+  await page.setInputFiles("#fileInput", { ...plain, buffer: lockOffice(plain.buffer, "Open1") });
+  await expect(page.locator("#passwordLabel")).toContainText("secret.cell");
+  await page.keyboard.type("Open1");
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".selection-focus")).toHaveText("hancell");
+});
+
+test("pictures, charts, and conditional formats of an ODS file are shown", async ({ page }) => {
+  const spaces = ["office", "style", "fo", "table", "text", "draw", "svg", "chart"].map((name) =>
+    `xmlns:${name}="urn:oasis:names:tc:opendocument:xmlns:${{ fo: "xsl-fo-compatible", draw: "drawing", svg: "svg-compatible" }[name] || name}:1.0"`)
+    .join(" ") + ' xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:calcext="urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0"';
+  const number = (value, inside = "") => `<table:table-cell office:value-type="float" office:value="${value}"><text:p>${value}</text:p>${inside}</table:table-cell>`;
+  const frame = (x, inside) => `<draw:frame draw:name="F${x}" svg:x="${x}cm" svg:y="1cm" svg:width="4cm" svg:height="3cm">${inside}</draw:frame>`;
+  const zip = new JSZip();
+  zip.file("mimetype", "application/vnd.oasis.opendocument.spreadsheet", { compression: "STORE" });
+  zip.file("META-INF/manifest.xml", '<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"><manifest:file-entry manifest:full-path="/" manifest:media-type="application/vnd.oasis.opendocument.spreadsheet"/><manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/></manifest:manifest>');
+  zip.file("styles.xml", `<office:document-styles ${spaces}><office:styles><style:style style:name="Hot_5f_1" style:display-name="Hot_1" style:family="table-cell"><style:table-cell-properties fo:background-color="#ff8800"/></style:style></office:styles></office:document-styles>`);
+  zip.file("content.xml", `<office:document-content ${spaces}><office:body><office:spreadsheet><table:table table:name="S">
+    <table:shapes>${frame(6, '<draw:image xlink:href="Pictures/a.png"/>')}${frame(11, '<draw:object xlink:href="./Object 1"/>')}</table:shapes>
+    <table:table-row>${number(1)}</table:table-row><table:table-row>${number(9)}</table:table-row>
+    <calcext:conditional-formats><calcext:conditional-format calcext:target-range-address="S.A1:S.A2"><calcext:condition calcext:apply-style-name="Hot_1" calcext:value="&gt;5" calcext:base-cell-address="S.A1"/></calcext:conditional-format></calcext:conditional-formats>
+  </table:table></office:spreadsheet></office:body></office:document-content>`);
+  zip.file("Pictures/a.png", Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64"));
+  zip.file("Object 1/content.xml", `<office:document-content ${spaces}><office:body><office:chart><chart:chart chart:class="chart:bar"><chart:title><text:p>Totals</text:p></chart:title>
+    <chart:plot-area><chart:series chart:values-cell-range-address="S.A1:S.A2"/></chart:plot-area></chart:chart></office:chart></office:body></office:document-content>`);
+  await page.setInputFiles("#fileInput", { name: "objects.ods", mimeType: "application/octet-stream", buffer: await zip.generateAsync({ type: "nodebuffer" }) });
+  await expect(page.locator('.grid-cell[data-row="1"][data-col="0"]')).toHaveCSS("background-color", "rgb(255, 136, 0)");
+  await expect(page.locator('.grid-cell[data-row="0"][data-col="0"]')).not.toHaveCSS("background-color", "rgb(255, 136, 0)");
+  const picture = page.locator(".grid-object img");
+  await expect(picture).toBeVisible();
+  expect(await picture.evaluate((node) => node.naturalWidth)).toBe(1);
+  await expect(page.locator(".grid-object svg")).toContainText("Totals");
+  // The chart has no table of its own, so its numbers come from the cells.
+  await expect(page.locator(".grid-object svg rect").nth(1)).toBeAttached();
+});
+
 test("a file opened while the password is asked takes over", async ({ page }) => {
   const plain = workbookFile("open.xlsx", { Data: [["plain"]] });
   const locked = (name, password) => ({ ...plain, name, buffer: lockOffice(plain.buffer, password) });

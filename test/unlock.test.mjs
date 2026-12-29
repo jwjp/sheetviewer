@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import test from "node:test";
-import { contents } from "../scripts/build-unlock.mjs";
+import { contents } from "../scripts/build-vendor.mjs";
 import { lockOf, open } from "../unlock/index.mjs";
 import { lockOdf, lockOffice, lockXls, makeOle } from "./locked-files.mjs";
 

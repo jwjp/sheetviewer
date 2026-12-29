@@ -43,13 +43,15 @@
         finish(current);
         const kind = view.getUint16(offset + 6, true);
         current = kind === 0x0010
-          ? { hiddenRows: [], pane: null, paneRecord: null, frozen: false }
+          ? { hiddenRows: [], pane: null, paneRecord: null, frozen: false, filtering: false }
           : null;
         if (current) sheets.push(current);
       } else if (current && entry.op === 0x0208 && entry.len >= 14) {
         const row = view.getUint16(offset + 4, true);
         const flags = view.getUint16(offset + 16, true);
         if (flags & 0x20) current.hiddenRows.push(row);
+      } else if (current && entry.op === 0x009B) {
+        current.filtering = true;
       } else if (current && entry.op === 0x0041 && entry.len >= 8) {
         current.paneRecord = {
           cols: view.getUint16(offset + 4, true),
@@ -63,7 +65,7 @@
       offset += 4 + entry.len;
     }
     finish(current);
-    return sheets.map((sheet) => ({ hiddenRows: sheet.hiddenRows, pane: sheet.pane }));
+    return sheets.map((sheet) => ({ hiddenRows: sheet.hiddenRows, pane: sheet.pane, filtering: sheet.filtering }));
   }
 
   function applyHints(workbook, hints) {
@@ -80,6 +82,7 @@
         sheet["!rows"] = rows;
       }
       if (hint.pane) sheet["!pane"] = hint.pane;
+      if (hint.filtering) sheet["!filtering"] = true;
     });
   }
 
@@ -103,7 +106,8 @@
   }
 
   function collapsed(node) {
-    return attr(node, "visibility") === "collapse";
+    // LibreOffice marks the rows that a filter hides in a way of its own.
+    return ["collapse", "filter"].includes(attr(node, "visibility"));
   }
 
   function walk(node, rowName, groupNames, into) {
@@ -133,6 +137,8 @@
     const tables = Array.from(content.getElementsByTagName("*")).filter((node) => node.localName === "table");
     const hints = tables.map((table) => {
       const hiddenRows = [];
+      const filtering = Array.from(table.getElementsByTagName("*")).some((node) =>
+        node.localName === "table-row" && attr(node, "visibility") === "filter");
       const rowFlags = [];
       walk(table, "table-row", ["table-row-group", "table-header-rows"], rowFlags);
       rowFlags.forEach((hidden, index) => {
@@ -144,7 +150,7 @@
       colFlags.forEach((hidden, index) => {
         if (hidden) hiddenCols.push(index);
       });
-      return { hiddenRows, hiddenCols, pane: null };
+      return { hiddenRows, hiddenCols, pane: null, filtering };
     });
     if (!settingsXml) return hints;
     const settings = parser.parseFromString(settingsXml, "application/xml");

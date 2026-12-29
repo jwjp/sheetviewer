@@ -901,7 +901,7 @@
     return `${path.slice(0, slash + 1)}_rels/${path.slice(slash + 1)}.rels`;
   }
 
-  function tableFilterSpans(files, sheetPath, xml, sheet) {
+  function tableDocuments(files, sheetPath, xml) {
     const parts = xml.getElementsByTagNameNS(MAIN, "tablePart");
     if (!parts.length) return [];
     const rels = parse(files, relationshipPath(sheetPath));
@@ -910,12 +910,47 @@
       if (relation.getAttribute("TargetMode") === "External") continue;
       targets.set(relation.getAttribute("Id"), relation.getAttribute("Target"));
     }
-    const spans = [];
-    for (const part of parts) {
+    return Array.from(parts, (part) => {
       const tablePath = resolve(sheetPath, targets.get(part.getAttributeNS(REL, "id")));
-      spans.push(...activeFilterSpans(tablePath ? parse(files, tablePath) : null, sheet));
+      return tablePath ? parse(files, tablePath) : null;
+    }).filter(Boolean);
+  }
+
+  function tableFilterSpans(files, sheetPath, xml, sheet) {
+    return tableDocuments(files, sheetPath, xml).flatMap((table) => activeFilterSpans(table, sheet));
+  }
+
+  // The tables that formulas can name, with 1-based cell positions.
+  function tables(workbook) {
+    try {
+      const files = workbook?.files || {};
+      const paths = worksheetPaths(workbook);
+      return (workbook?.SheetNames || []).flatMap((sheet, index) => {
+        const xml = paths[index] ? parse(files, paths[index]) : null;
+        return (xml ? tableDocuments(files, paths[index], xml) : []).flatMap((document) => {
+          const table = document.documentElement;
+          const range = filterRange(table.getAttribute("ref"));
+          const name = table.getAttribute("displayName") || table.getAttribute("name");
+          if (!range || !name) return [];
+          const headers = table.getAttribute("headerRowCount");
+          return [{
+            name,
+            sheet,
+            r1: range.s.r + 1,
+            c1: range.s.c + 1,
+            r2: range.e.r + 1,
+            c2: range.e.c + 1,
+            header: headers === "" || headers == null ? 1 : Number(headers) || 0,
+            totals: Number(table.getAttribute("totalsRowCount")) || 0,
+            columns: Array.from(table.getElementsByTagNameNS(MAIN, "tableColumn"), (column) =>
+              column.getAttribute("name").replace(/_x([\dA-F]{4})_/gi, (_, code) => String.fromCharCode(parseInt(code, 16)))),
+          }];
+        });
+      });
+    } catch (error) {
+      console.warn("Failed to read tables:", error);
+      return [];
     }
-    return spans;
   }
 
   function filters(workbook) {
@@ -1384,6 +1419,7 @@
     freezePanes,
     outlines,
     filters,
+    tables,
     threads,
     pivots,
     sheetStates,

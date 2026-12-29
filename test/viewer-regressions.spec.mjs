@@ -1,5 +1,6 @@
 import { createRequire } from "node:module";
 import { expect, test } from "@playwright/test";
+import { lockOffice } from "./locked-files.mjs";
 
 const require = createRequire(import.meta.url);
 const XLSX = require("../docs/vendor/xlsx.full.min.js");
@@ -147,4 +148,30 @@ test("an encrypted workbook says that it needs its password removed", async ({ p
   });
   await expect(page.locator("#toast")).toContainText("암호");
   await expect(page.locator("#toast")).toHaveClass(/error/);
+});
+
+test("a protected workbook asks for its password", async ({ page }) => {
+  const plain = workbookFile("secret.xlsx", { Data: [["shown", 42]] });
+  const file = { ...plain, buffer: lockOffice(plain.buffer, "Open1") };
+  await page.setInputFiles("#fileInput", file);
+  await expect(page.locator("#passwordLabel")).toContainText("secret.xlsx");
+  await page.keyboard.type("open1");
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#passwordError")).not.toBeEmpty();
+  await page.keyboard.type("Open1");
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#fileName")).toHaveText("secret.xlsx");
+  await expect(page.locator(".selection-focus")).toHaveText("shown");
+  await expect(page.locator("#passwordDialog")).toBeHidden();
+
+  // Giving up keeps the file that is already open.
+  await page.setInputFiles("#fileInput", { ...file, name: "other.xlsx" });
+  await expect(page.locator("#passwordLabel")).toContainText("other.xlsx");
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#passwordDialog")).toBeHidden();
+  await expect(page.locator("#fileName")).toHaveText("secret.xlsx");
+
+  // Files that Excel encrypts without asking for a password open directly.
+  await page.setInputFiles("#fileInput", { ...plain, name: "free.xlsx", buffer: lockOffice(plain.buffer, "VelvetSweatshop") });
+  await expect(page.locator("#fileName")).toHaveText("free.xlsx");
 });

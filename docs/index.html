@@ -29,7 +29,7 @@
     <script defer src="./grid-metrics.js"></script>
     <script defer src="./print-pages.js"></script>
     <script defer src="./session-store.js"></script>
-    <script defer src="./vendor/formula-parser.min.js"></script>
+    <script defer src="./formula-parser.js"></script>
     <script defer src="./formula-functions.js"></script>
     <script defer src="./formula-calc.js"></script>
     <script defer src="./i18n.js"></script>
@@ -487,6 +487,20 @@
               <span data-i18n="goto.cancel">Cancel</span>
             </button>
             <button class="button button-primary" type="submit"><span data-i18n="goto.go">Go</span></button>
+          </div>
+        </form>
+      </dialog>
+      <dialog class="goto-dialog" id="passwordDialog" aria-labelledby="passwordTitle">
+        <form id="passwordForm">
+          <h2 id="passwordTitle" data-i18n="password.heading">Password needed</h2>
+          <label for="passwordInput" id="passwordLabel"></label>
+          <input id="passwordInput" type="password" autocomplete="off" spellcheck="false" />
+          <p class="goto-error" id="passwordError" role="alert"></p>
+          <div class="dialog-actions">
+            <button class="button button-quiet" id="passwordCancel" type="button">
+              <span data-i18n="goto.cancel">Cancel</span>
+            </button>
+            <button class="button button-primary" id="passwordOpen" type="submit"><span data-i18n="password.open">Open</span></button>
           </div>
         </form>
       </dialog>

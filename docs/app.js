@@ -669,6 +669,16 @@
     return state.workbook?.SheetNames?.[state.activeIndex] || "";
   }
 
+  // Whether a filter hides the row, or null when the file does not say.
+  function rowIsFiltered(sheetName, r) {
+    const index = state.workbook.SheetNames.indexOf(sheetName);
+    const spans = state.filterSpansBySheet[index];
+    if (!spans) return null;
+    if (!spans.some((span) => r >= span.r1 && r <= span.r2)) return false;
+    const known = ["xlsx", "xlsm"].includes(state.extension) || state.workbook.Sheets[sheetName]["!filtering"];
+    return known ? true : null;
+  }
+
   function ensureCalc() {
     if (!state.workbook || !window.FormulaCalc) return null;
     if (!state.calc) {
@@ -677,6 +687,9 @@
         maxCols: MAX_COLS,
         columnName,
         decodeRange: (ref) => XLSX.utils.decode_range(ref),
+        format: (pattern, value, date1904) => XLSX.SSF.format(pattern, value, { date1904 }),
+        tables: () => window.CellStyles.tables?.(state.workbook) || [],
+        filtered: rowIsFiltered,
       });
     }
     return state.calc;
@@ -933,6 +946,93 @@
     };
   }
 
+  function loadScript(source) {
+    return new Promise((resolve, reject) => {
+      const script = document.createElement("script");
+      script.src = source;
+      script.onload = resolve;
+      script.onerror = () => reject(new Error(`Could not load ${source}`));
+      document.head.append(script);
+    });
+  }
+
+  function unlockInWorker(bytes, kind, password) {
+    return new Promise((resolve, reject) => {
+      const unlockHere = () => window.SheetUnlock.open(bytes, kind, password).then(resolve, reject);
+      let worker;
+      try {
+        worker = new Worker("./unlock-worker.js");
+      } catch {
+        unlockHere();
+        return;
+      }
+      worker.onmessage = ({ data }) => {
+        worker.terminate();
+        if (data.bytes) resolve(data.bytes);
+        else reject(Object.assign(new Error(data.message), { code: data.code }));
+      };
+      worker.onerror = (event) => {
+        event.preventDefault();
+        worker.terminate();
+        unlockHere();
+      };
+      worker.postMessage({ bytes, kind, password });
+    });
+  }
+
+  // Resolves to the typed password, or to null when the reader gives up.
+  function askPassword(name, message) {
+    const dialog = $("passwordDialog");
+    if (dialog.open) dialog.close();
+    $("passwordLabel").textContent = t("password.label", { name });
+    $("passwordError").textContent = message;
+    $("passwordInput").value = "";
+    return new Promise((resolve) => {
+      let answer = null;
+      const submit = (event) => {
+        event.preventDefault();
+        answer = $("passwordInput").value;
+        dialog.close();
+      };
+      $("passwordForm").addEventListener("submit", submit);
+      dialog.addEventListener("close", () => {
+        $("passwordForm").removeEventListener("submit", submit);
+        $("passwordInput").value = "";
+        resolve(answer);
+      }, { once: true });
+      elements.toast.classList.add("hidden");
+      dialog.showModal();
+    });
+  }
+
+  // The bytes of a protected file without its password. Null means the reader
+  // gave up, and undefined that the file has no protection.
+  async function unlockFile(file, buffer, replaced) {
+    if (!window.SheetUnlock) await loadScript("./vendor/unlock.js");
+    const bytes = new Uint8Array(buffer);
+    const kind = await window.SheetUnlock.lockOf(bytes);
+    if (!kind) return undefined;
+    // Some protected files are meant to open without a question.
+    const known = [file.sheetviewPassword, window.SheetUnlock.OPEN_TO_ALL].filter(Boolean);
+    let message = "";
+    while (!replaced()) {
+      const fromReader = !known.length;
+      const password = fromReader ? await askPassword(file.name, message) : known.shift();
+      if (password === null || replaced()) return null;
+      if (fromReader) showToast(t("password.working"), false, 60000);
+      try {
+        const result = await unlockInWorker(bytes, kind, password);
+        file.sheetviewPassword = password;
+        return result.buffer;
+      } catch (error) {
+        if (error.code === "unsupported") throw new Error("unsupported protection");
+        if (error.code !== "wrong") throw error;
+        if (fromReader) message = t("password.wrong");
+      }
+    }
+    return null;
+  }
+
   async function openFile(file, textOptions = {}) {
     if (!file) return;
     const ext = extension(file.name);
@@ -958,18 +1058,32 @@
       }
       await yieldToUi();
       const isText = TEXT_EXTENSIONS.includes(ext);
-      const workbook = isText
-        ? await readTextWorkbook(buffer, ext, textOptions)
-        : await parseInWorker(buffer, {
-          type: "array",
-          cellFormula: true,
-          cellText: true,
-          cellComments: true,
-          // HanCell rich text can include hs:size, which SheetJS cannot render as HTML.
-          cellHTML: false,
-          cellStyles: true,
-          bookFiles: ["xlsx", "xlsm", "cell", "xls"].includes(ext),
-        }, ext);
+      const parse = (input) => parseInWorker(input, {
+        type: "array",
+        cellFormula: true,
+        cellText: true,
+        cellComments: true,
+        // HanCell rich text can include hs:size, which SheetJS cannot render as HTML.
+        cellHTML: false,
+        cellStyles: true,
+        bookFiles: ["xlsx", "xlsm", "cell", "xls"].includes(ext),
+      }, ext);
+      let workbook;
+      if (isText) workbook = await readTextWorkbook(buffer, ext, textOptions);
+      else {
+        try {
+          workbook = await parse(buffer);
+        } catch (error) {
+          if (replaced()) return;
+          const unlocked = await unlockFile(file, buffer, replaced);
+          if (unlocked === undefined) throw error;
+          if (unlocked === null) {
+            if (!replaced()) elements.toast.classList.add("hidden");
+            return;
+          }
+          workbook = await parse(unlocked);
+        }
+      }
       if (!workbook.SheetNames || workbook.SheetNames.length === 0)
         throw new Error("no sheets");
       await yieldToUi();
@@ -1030,7 +1144,7 @@
     } catch (error) {
       if (replaced()) return;
       console.error("Failed to open file:", error);
-      if (/password|encrypt/i.test(error?.message || "")) showToast(t("file.password"), true, 11000);
+      if (/password|encrypt|protection/i.test(error?.message || "")) showToast(t("file.password"), true, 11000);
       else if (ext === "cell") showToast(t("file.cellFail"), true, 11000);
       else showToast(t("file.failDetail"), true, 7000);
     }
@@ -1073,6 +1187,12 @@
     state.pivotsBySheet = window.CellStyles.pivots?.(workbook) || [];
     state.sheetVisibility = window.CellStyles.sheetStates?.(workbook) || [];
     state.validationsBySheet = window.CellStyles.validations?.(workbook) || [];
+    if (state.calc) {
+      // Filters and tables are known only now, and results may depend on them.
+      cancelCalculation();
+      state.calc = null;
+      if (state.calculate) ensureCalc();
+    }
     return true;
   }
 
@@ -3224,12 +3344,12 @@
   }
 
   async function reloadFile() {
-    const path = state.file?.sheetviewPath;
+    const { sheetviewPath: path, sheetviewPassword } = state.file || {};
     if (!path) return;
     try {
       const bytes = await tauriInvoke("read_recent_file", { path });
       const file = new File([new Uint8Array(bytes)], state.file.name);
-      file.sheetviewPath = path;
+      Object.assign(file, { sheetviewPath: path, sheetviewPassword });
       await openFile(file, state.textOptions);
     } catch (error) {
       console.error("Could not reload the file:", error);
@@ -3550,7 +3670,7 @@
     }
   });
   document.addEventListener("keydown", (event) => {
-    if ($("gotoDialog").open) return;
+    if ($("gotoDialog").open || $("passwordDialog").open) return;
     if (event.key === "Escape") hideCellNote(true);
     if (event.altKey) return;
     const command = event.ctrlKey || event.metaKey;
@@ -3658,6 +3778,7 @@
   });
   $("hiddenButton").addEventListener("click", toggleRevealHidden);
   $("gotoButton").addEventListener("click", openGoto);
+  $("passwordCancel").addEventListener("click", () => $("passwordDialog").close());
   $("gotoCancel").addEventListener("click", () => $("gotoDialog").close());
   $("gotoForm").addEventListener("submit", (event) => {
     event.preventDefault();

@@ -105,11 +105,11 @@
       if (!kind) continue;
       const width = kind.includes("medium") ? 2 : kind === "thick" || kind === "double" ? 3 : 1;
       const line = kind.includes("dash") ? "dashed" : kind.includes("dot") ? "dotted" : kind === "double" ? "double" : "solid";
-      style[`border${side[0].toUpperCase()}${side.slice(1)}`] = `${width}px ${line} ${color(child(entry, "color"), theme) || "#687680"}`;
+      style[`border${side[0].toUpperCase()}${side.slice(1)}`] = `${width}px ${line} ${color(child(entry, "color"), theme) || "#000000"}`;
     }
     const diagonal = child(border, "diagonal");
     if (diagonal?.getAttribute("style")) {
-      const shade = color(child(diagonal, "color"), theme) || "#687680";
+      const shade = color(child(diagonal, "color"), theme) || "#000000";
       if (border.getAttribute("diagonalUp") === "1")
         style.diagonalUp = `linear-gradient(to top right, transparent calc(50% - 0.5px), ${shade} 50%, transparent calc(50% + 0.5px))`;
       if (border.getAttribute("diagonalDown") === "1")
@@ -196,420 +196,127 @@
     }));
   }
 
-  function interpolate(first, second, fraction) {
-    const amount = Math.max(0, Math.min(1, fraction));
-    const components = [1, 3, 5].map((start) => Math.round(
-      parseInt(first.slice(start, start + 2), 16) * (1 - amount) +
-      parseInt(second.slice(start, start + 2), 16) * amount,
-    ));
-    return `#${components.map((part) => part.toString(16).padStart(2, "0")).join("")}`;
+  const DRAWN = ["colorScale", "dataBar", "iconSet"];
+
+  function rangesOf(text) {
+    return String(text || "").trim().split(/\s+/).flatMap((part) => {
+      try {
+        return part ? [XLSX.utils.decode_range(part.replace(/\$/g, ""))] : [];
+      } catch {
+        return []; // Not a range that the grid can address.
+      }
+    });
   }
 
-  function threshold(node, values) {
-    const kind = node?.getAttribute("type");
-    const raw = Number(node?.getAttribute("val"));
-    if (kind === "min") return values[0];
-    if (kind === "max") return values.at(-1);
-    if (kind === "num") return raw;
-    if (kind === "percent") return values[0] + (values.at(-1) - values[0]) * raw / 100;
-    if (kind === "percentile") return values[Math.round((values.length - 1) * raw / 100)];
-    return Number.isFinite(raw) ? raw : values[0];
+  /** The points between which a color scale, a data bar, or an icon set divides the values. */
+  function readLimits(detail) {
+    return children(detail, "cfvo").map((node) => ({
+      type: node.getAttribute("type"),
+      value: child(node, "f")?.textContent ?? node.getAttribute("val"),
+      above: node.getAttribute("gte") === "0",
+    }));
   }
 
-  const BLANK = Object.freeze({ blank: true });
-  const EXPRESSION_FUNCTIONS = new Set(["AND", "OR", "NOT", "ISBLANK", "LEN", "EXACT"]);
-
-  function decodeColumnLetters(letters) {
-    let value = 0;
-    for (const character of letters.toUpperCase()) {
-      if (character < "A" || character > "Z") return null;
-      value = value * 26 + (character.charCodeAt(0) - 64);
-    }
-    return value - 1;
-  }
-
-  // Excel stores an expression rule as it applies to the first cell of sqref.
-  // Only a small formula subset is read. Anything else leaves the cell unchanged.
-  function compileExpression(formula) {
-    const source = String(formula || "").trim().replace(/^=/, "");
-    if (!source) return null;
-    const tokens = [];
-    for (let index = 0; index < source.length;) {
-      const character = source[index];
-      if (" \t\r\n".includes(character)) {
-        index++;
-        continue;
-      }
-      if (character === "(") {
-        tokens.push({ kind: "lp" });
-        index++;
-        continue;
-      }
-      if (character === ")") {
-        tokens.push({ kind: "rp" });
-        index++;
-        continue;
-      }
-      if (character === ",") {
-        tokens.push({ kind: "comma" });
-        index++;
-        continue;
-      }
-      if ("+-*/".includes(character)) {
-        tokens.push({ kind: "op", value: character });
-        index++;
-        continue;
-      }
-      if (character === ">" || character === "<" || character === "=") {
-        let value = character;
-        const next = source[index + 1];
-        if ((character === ">" || character === "<") && next === "=") {
-          value += "=";
-          index++;
-        } else if (character === "<" && next === ">") {
-          value = "<>";
-          index++;
-        }
-        tokens.push({ kind: "op", value });
-        index++;
-        continue;
-      }
-      if (character === '"') {
-        let text = "";
-        index++;
-        let closed = false;
-        while (index < source.length) {
-          if (source[index] === '"') {
-            if (source[index + 1] === '"') {
-              text += '"';
-              index += 2;
-              continue;
-            }
-            index++;
-            closed = true;
-            break;
-          }
-          text += source[index++];
-        }
-        if (!closed) return null;
-        tokens.push({ kind: "str", value: text });
-        continue;
-      }
-      if (/[0-9.]/.test(character)) {
-        let text = character;
-        index++;
-        while (index < source.length && /[0-9.]/.test(source[index])) text += source[index++];
-        if (!/^\d+(\.\d+)?$/.test(text)) return null;
-        tokens.push({ kind: "num", value: Number(text) });
-        continue;
-      }
-      if (/[A-Za-z$]/.test(character)) {
-        const reference = /^(\$?)([A-Za-z]{1,3})(\$?)([0-9]{1,7})/.exec(source.slice(index));
-        const after = reference ? source[index + reference[0].length] || "" : "";
-        if (reference && !/[A-Za-z0-9.]/.test(after)) {
-          const column = decodeColumnLetters(reference[2]);
-          const row = Number(reference[4]) - 1;
-          if (column == null || row < 0) return null;
-          tokens.push({
-            kind: "ref",
-            col: column,
-            row,
-            absCol: reference[1] === "$",
-            absRow: reference[3] === "$",
-          });
-          index += reference[0].length;
-          continue;
-        }
-        const name = /^[A-Za-z][A-Za-z0-9.]*/.exec(source.slice(index));
-        if (!name) return null;
-        tokens.push({ kind: "id", value: name[0].toUpperCase() });
-        index += name[0].length;
-        continue;
-      }
-      return null;
-    }
-
-    let cursor = 0;
-    const peek = () => tokens[cursor];
-    const take = (kind, value) => {
-      const token = peek();
-      if (!token || token.kind !== kind || (value != null && token.value !== value)) return null;
-      cursor++;
-      return token;
+  /** One rule in the form that cell-rules.js applies, or null. */
+  function readRule(item, ranges, styleOf, theme) {
+    const type = item.getAttribute("type");
+    const on = (name) => flagSet(item.getAttribute(name));
+    const rule = {
+      type,
+      ranges,
+      priority: Number(item.getAttribute("priority") || 9999),
+      stopIfTrue: on("stopIfTrue"),
     };
-    function parseComparison() {
-      let left = parseAdditive();
-      if (!left) return null;
-      const operator = peek();
-      if (operator?.kind === "op" && [">=", "<=", "<>", ">", "<", "="].includes(operator.value)) {
-        cursor++;
-        const right = parseAdditive();
-        if (!right) return null;
-        left = { kind: "bin", op: operator.value, left, right };
-      }
-      return left;
+    if (!DRAWN.includes(type)) {
+      // A rule can also do nothing but keep the later ones away.
+      rule.style = styleOf(item) || (rule.stopIfTrue ? {} : null);
+      if (!rule.style) return null;
+      return Object.assign(rule, {
+        operator: item.getAttribute("operator"),
+        text: item.getAttribute("text"),
+        formulas: [...children(item, "formula"), ...children(item, "f")].map((formula) => formula.textContent),
+        rank: Number(item.getAttribute("rank")) || 10,
+        percent: on("percent"),
+        bottom: on("bottom"),
+        below: item.getAttribute("aboveAverage") === "0",
+        orEqual: on("equalAverage"),
+        deviations: Number(item.getAttribute("stdDev")) || 0,
+      });
     }
-    function parseAdditive() {
-      let left = parseMultiplicative();
-      if (!left) return null;
-      while (peek()?.kind === "op" && (peek().value === "+" || peek().value === "-")) {
-        const operator = tokens[cursor++].value;
-        const right = parseMultiplicative();
-        if (!right) return null;
-        left = { kind: "bin", op: operator, left, right };
-      }
-      return left;
+    const detail = child(item, type);
+    rule.limits = readLimits(detail);
+    if (rule.limits.length < 2) return null;
+    if (type === "colorScale") {
+      rule.colors = children(detail, "color").map((node) => color(node, theme));
+      return rule.colors.includes(null) ? null : rule;
     }
-    function parseMultiplicative() {
-      let left = parseUnary();
-      if (!left) return null;
-      while (peek()?.kind === "op" && (peek().value === "*" || peek().value === "/")) {
-        const operator = tokens[cursor++].value;
-        const right = parseUnary();
-        if (!right) return null;
-        left = { kind: "bin", op: operator, left, right };
-      }
-      return left;
+    const onlyShape = detail.getAttribute("showValue") === "0";
+    if (type === "iconSet") {
+      const own = children(detail, "cfIcon").map((node) =>
+        ({ set: node.getAttribute("iconSet"), index: Number(node.getAttribute("iconId")) }));
+      rule.icons = {
+        set: detail.getAttribute("iconSet") || "3TrafficLights1",
+        reverse: flagSet(detail.getAttribute("reverse")),
+        onlyIcon: onlyShape,
+        own: own.length ? own : null,
+      };
+      return rule;
     }
-    function parseUnary() {
-      if (peek()?.kind === "op" && peek().value === "-") {
-        cursor++;
-        const value = parseUnary();
-        return value ? { kind: "unary", value } : null;
-      }
-      return parsePrimary();
-    }
-    function parsePrimary() {
-      if (take("lp")) {
-        const value = parseComparison();
-        return value && take("rp") ? value : null;
-      }
-      const number = take("num");
-      if (number) return { kind: "num", value: number.value };
-      const text = take("str");
-      if (text) return { kind: "str", value: text.value };
-      const reference = take("ref");
-      if (reference) {
-        return {
-          kind: "ref",
-          col: reference.col,
-          row: reference.row,
-          absCol: reference.absCol,
-          absRow: reference.absRow,
-        };
-      }
-      const name = take("id");
-      if (!name) return null;
-      if (name.value === "TRUE" || name.value === "FALSE") {
-        if (peek()?.kind === "lp") {
-          cursor++;
-          if (!take("rp")) return null;
-        }
-        return { kind: "bool", value: name.value === "TRUE" };
-      }
-      if (!take("lp") || !EXPRESSION_FUNCTIONS.has(name.value)) return null;
-      const args = [];
-      if (peek()?.kind !== "rp") {
-        while (true) {
-          const argument = parseComparison();
-          if (!argument) return null;
-          args.push(argument);
-          if (take("comma")) continue;
-          break;
-        }
-      }
-      if (!take("rp")) return null;
-      return { kind: "call", name: name.value, args };
-    }
-
-    const ast = parseComparison();
-    if (!ast || cursor !== tokens.length) return null;
-
-    function asNumber(value) {
-      if (value === BLANK) return 0;
-      if (typeof value === "number" && Number.isFinite(value)) return value;
-      if (typeof value === "boolean") return value ? 1 : 0;
-      if (typeof value === "string" && value.trim() !== "" && Number.isFinite(Number(value)))
-        return Number(value);
-      return null;
-    }
-    function asText(value) {
-      if (value === BLANK || value == null) return "";
-      if (typeof value === "boolean") return value ? "TRUE" : "FALSE";
-      return String(value);
-    }
-    function numericPair(left, right) {
-      if (typeof left === "string" && typeof right === "string") return null;
-      const first = asNumber(left);
-      const second = asNumber(right);
-      return first == null || second == null ? null : [first, second];
-    }
-    function compare(operator, left, right) {
-      const numbers = numericPair(left, right);
-      const firstText = asText(left).toLocaleLowerCase();
-      const secondText = asText(right).toLocaleLowerCase();
-      if (operator === "=")
-        return firstText === secondText || Boolean(numbers && numbers[0] === numbers[1]);
-      if (operator === "<>")
-        return firstText !== secondText && !(numbers && numbers[0] === numbers[1]);
-      if (!numbers) {
-        if (operator === ">") return firstText > secondText;
-        if (operator === "<") return firstText < secondText;
-        if (operator === ">=") return firstText >= secondText;
-        if (operator === "<=") return firstText <= secondText;
-        return null;
-      }
-      if (operator === ">") return numbers[0] > numbers[1];
-      if (operator === "<") return numbers[0] < numbers[1];
-      if (operator === ">=") return numbers[0] >= numbers[1];
-      if (operator === "<=") return numbers[0] <= numbers[1];
-      return null;
-    }
-    function truthy(value) {
-      if (value === BLANK) return false;
-      if (typeof value === "boolean") return value;
-      if (typeof value === "number") return value !== 0;
-      if (typeof value === "string") return value !== "";
-      return false;
-    }
-    function evaluate(node, origin, row, column, valueAt) {
-      if (!node) return null;
-      if (node.kind === "num" || node.kind === "str" || node.kind === "bool") return node.value;
-      if (node.kind === "ref") {
-        const nextRow = node.absRow ? node.row : node.row + (row - origin.r);
-        const nextColumn = node.absCol ? node.col : node.col + (column - origin.c);
-        if (nextRow < 0 || nextColumn < 0 || nextRow >= 100000 || nextColumn >= 1024) return null;
-        const cell = valueAt?.(nextRow, nextColumn);
-        if (!cell || cell.v == null || cell.v === "") return BLANK;
-        if (cell.t === "b") return Boolean(cell.v);
-        if (cell.t === "n" || typeof cell.v === "number") {
-          const number = Number(cell.v);
-          return Number.isFinite(number) ? number : null;
-        }
-        return String(cell.v);
-      }
-      if (node.kind === "unary") {
-        const value = asNumber(evaluate(node.value, origin, row, column, valueAt));
-        return value == null ? null : -value;
-      }
-      if (node.kind === "bin") {
-        const left = evaluate(node.left, origin, row, column, valueAt);
-        const right = evaluate(node.right, origin, row, column, valueAt);
-        if (left == null || right == null) return null;
-        if ("+-*/".includes(node.op)) {
-          const first = asNumber(left);
-          const second = asNumber(right);
-          if (first == null || second == null) return null;
-          if (node.op === "+") return first + second;
-          if (node.op === "-") return first - second;
-          if (node.op === "*") return first * second;
-          return second === 0 ? null : first / second;
-        }
-        return compare(node.op, left, right);
-      }
-      if (node.kind === "call") {
-        const args = node.args.map((argument) => evaluate(argument, origin, row, column, valueAt));
-        if (args.some((argument) => argument == null)) return null;
-        if (node.name === "AND") return args.every(truthy);
-        if (node.name === "OR") return args.some(truthy);
-        if (node.name === "NOT") return args.length === 1 ? !truthy(args[0]) : null;
-        if (node.name === "ISBLANK") return args.length === 1 ? args[0] === BLANK : null;
-        if (node.name === "LEN") return args.length === 1 ? asText(args[0]).length : null;
-        if (node.name === "EXACT") return args.length === 2 ? asText(args[0]) === asText(args[1]) : null;
-      }
-      return null;
-    }
-
-    return (origin, row, column, valueAt) => {
-      const value = evaluate(ast, origin, row, column, valueAt);
-      return typeof value === "boolean" ? value : null;
+    const newer = item.namespaceURI !== MAIN;
+    rule.bar = {
+      color: color(child(detail, "color") || child(detail, "fillColor"), theme) || "#638ec6",
+      negative: newer ? color(child(detail, "negativeFillColor"), theme) || "#ff0000" : null,
+      axis: newer && detail.getAttribute("axisPosition") !== "none",
+      toLeft: detail.getAttribute("direction") === "rightToLeft",
+      shortest: Number(detail.getAttribute("minLength") ?? 10),
+      longest: Number(detail.getAttribute("maxLength") ?? 90),
+      onlyBar: onlyShape,
     };
+    if (newer && flagSet(detail.getAttribute("negativeBarColorSameAsPositive"))) rule.bar.negative = null;
+    return rule;
   }
 
-  function conditionalStyle(rule, cell, row, column, valueAt) {
-    const value = cell?.v;
-    const text = value == null ? "" : String(value);
-    const target = rule.text || "";
-    if (rule.type === "colorScale") {
-      if (!Number.isFinite(Number(value)) || value == null) return null;
-      const points = rule.points;
-      if (points?.length < 2) return null;
-      const number = Number(value);
-      let upper = points.findIndex((point) => number <= point.value);
-      if (upper < 1) upper = upper < 0 ? points.length - 1 : 1;
-      const left = points[upper - 1], right = points[upper];
-      const fraction = right.value === left.value ? 0 :
-        (number - left.value) / (right.value - left.value);
-      return { backgroundColor: interpolate(left.color, right.color, fraction), backgroundPattern: "none" };
+  function readRules(xml, context) {
+    const rules = [];
+    const named = new Map();
+    for (const group of xml?.getElementsByTagNameNS(MAIN, "conditionalFormatting") || []) {
+      const ranges = rangesOf(group.getAttribute("sqref"));
+      for (const item of children(group, "cfRule")) {
+        const rule = readRule(item, ranges, (node) => context.differentials[Number(node.getAttribute("dxfId") ?? NaN)], context.theme);
+        if (!rule) continue;
+        rules.push(rule);
+        const id = Array.from(item.getElementsByTagName("*")).find((node) => node.localName === "id");
+        if (id) named.set(id.textContent.trim(), rule);
+      }
     }
-    if (rule.type === "dataBar") {
-      if (!Number.isFinite(Number(value)) || value == null || !rule.bounds) return null;
-      const [min, max] = rule.bounds;
-      const width = max === min ? 100 : Math.round(Math.max(0, Math.min(1, (Number(value) - min) / (max - min))) * 100);
-      return { backgroundBar: `linear-gradient(90deg, ${rule.barColor}88 0%, ${rule.barColor}88 ${width}%, transparent ${width}%)` };
+    // Excel 2010 and later keep more about a rule, and rules of new kinds, at the end of the sheet.
+    const extra = xml ? child(xml.documentElement, "extLst") : null;
+    for (const group of Array.from(extra?.getElementsByTagName("*") || []).filter((node) => node.localName === "conditionalFormatting")) {
+      const ranges = rangesOf(child(group, "sqref")?.textContent);
+      for (const item of children(group, "cfRule")) {
+        const known = named.get(item.getAttribute("id"));
+        const styleOf = (node) => (child(node, "dxf") ? differentialStyle(child(node, "dxf"), context.theme) : null);
+        const rule = readRule(item, ranges, styleOf, context.theme);
+        if (!rule) continue;
+        if (!known) rules.push(rule);
+        else if (known.type === "dataBar" && rule.type === "dataBar")
+          Object.assign(known, { limits: rule.limits, bar: { ...rule.bar, color: known.bar.color } });
+      }
     }
-    if (rule.type === "iconSet") {
-      if (!Number.isFinite(Number(value)) || value == null || !rule.thresholds?.length) return null;
-      let rank = 0;
-      for (let i = 1; i < rule.thresholds.length; i++)
-        if (Number(value) >= rule.thresholds[i]) rank = i;
-      if (rule.reverse) rank = rule.thresholds.length - 1 - rank;
-      const palette = rule.iconSet?.includes("Traffic") ? ["🔴", "🟡", "🟢"] :
-        rule.iconSet?.includes("Symbols") ? ["✖", "!", "✔"] :
-        rule.thresholds.length === 5 ? ["▼", "↘", "→", "↗", "▲"] :
-        rule.thresholds.length === 4 ? ["▼", "↘", "↗", "▲"] : ["▼", "→", "▲"];
-      const colors = palette.length === 3 ? ["#d34c46", "#dd9b23", "#248651"] :
-        palette.length === 4 ? ["#d34c46", "#dd9b23", "#46a978", "#248651"] :
-          ["#d34c46", "#dd9b23", "#4a94c9", "#46a978", "#248651"];
-      return { icon: palette[Math.min(rank, palette.length - 1)], iconColor: colors[Math.min(rank, colors.length - 1)], hideValue: rule.hideValue };
-    }
-    if (rule.type === "expression") {
-      if (!Object.hasOwn(rule, "compiled"))
-        rule.compiled = compileExpression(rule.formulas?.[0] || "");
-      if (!rule.compiled || !rule.range) return null;
-      return rule.compiled(rule.range.s, row, column, valueAt) ? rule.style : null;
-    }
-    const lowerText = text.toLocaleLowerCase();
-    const lowerTarget = target.toLocaleLowerCase();
-    if (rule.type === "containsText") return lowerText.includes(lowerTarget) ? rule.style : null;
-    if (rule.type === "notContainsText") return !lowerText.includes(lowerTarget) ? rule.style : null;
-    if (rule.type === "beginsWith") return lowerText.startsWith(lowerTarget) ? rule.style : null;
-    if (rule.type === "endsWith") return lowerText.endsWith(lowerTarget) ? rule.style : null;
-    if (rule.type !== "cellIs") return null;
-    const number = Number(value);
-    const first = Number(rule.formulas[0]);
-    const second = Number(rule.formulas[1]);
-    if (value == null) return null;
-    if (!Number.isFinite(number) || !Number.isFinite(first)) {
-      const comparison = String(rule.formulas[0] || "").replace(/^"|"$/g, "");
-      if (rule.operator === "equal") return text === comparison ? rule.style : null;
-      if (rule.operator === "notEqual") return text !== comparison ? rule.style : null;
-      return null;
-    }
-    const compare = {
-      equal: number === first,
-      notEqual: number !== first,
-      greaterThan: number > first,
-      lessThan: number < first,
-      greaterThanOrEqual: number >= first,
-      lessThanOrEqual: number <= first,
-      between: number >= first && number <= second,
-      notBetween: number < first || number > second,
-    };
-    return compare[rule.operator] ? rule.style : null;
+    return rules;
   }
 
-  function conditionalFormats(rules, r, c, cell, valueAt) {
-    let result = null;
-    for (const entry of rules || []) {
-      if (r < entry.range.s.r || r > entry.range.e.r ||
-          c < entry.range.s.c || c > entry.range.e.c) continue;
-      const style = conditionalStyle(entry, cell, r, c, valueAt);
-      if (!style) continue;
-      result = { ...style, ...result };
-      if (entry.stopIfTrue) break;
-    }
-    return result;
+  /** The fill of a conditional format, whose main color stands where a cell keeps its second one. */
+  function differentialStyle(dxf, theme) {
+    const pattern = child(child(dxf, "fill"), "patternFill");
+    const kind = pattern?.getAttribute("patternType") || "solid";
+    const fill = pattern && kind === "solid" ? color(child(pattern, "bgColor") || child(pattern, "fgColor"), theme) : null;
+    return {
+      ...fontStyle(child(dxf, "font"), theme),
+      ...(fill ? { backgroundColor: fill, backgroundPattern: "none" } : kind === "solid" && pattern ? {} : fillStyle(child(dxf, "fill"), theme)),
+      ...borderStyle(child(dxf, "border"), theme),
+      ...alignmentStyle(child(dxf, "alignment")),
+    };
   }
 
   function ColumnStyleIndex(ranges) {
@@ -644,12 +351,7 @@
       Object.assign(style, alignmentStyle(child(xf, "alignment")));
       return style;
     });
-    const differentials = children(child(root, "dxfs"), "dxf").map((dxf) => ({
-      ...fontStyle(child(dxf, "font"), theme),
-      ...fillStyle(child(dxf, "fill"), theme),
-      ...borderStyle(child(dxf, "border"), theme),
-      ...alignmentStyle(child(dxf, "alignment")),
-    }));
+    const differentials = children(child(root, "dxfs"), "dxf").map((dxf) => differentialStyle(dxf, theme));
     const sharedStringsXml = parse(files, "xl/sharedStrings.xml");
     const sharedStrings = children(sharedStringsXml?.documentElement, "si")
       .map((item) => richRuns(item, theme));
@@ -675,8 +377,8 @@
 
   function extractSheet(context, index) {
     if (context.legacy) {
-      const { cells = new Map(), rows = new Map(), columns = [] } = context.legacy[index] || {};
-      return { cells, rows, columns: new ColumnStyleIndex(columns), runs: new Map(), rules: [] };
+      const { cells = new Map(), rows = new Map(), columns = [], runs = new Map(), rules = [] } = context.legacy[index] || {};
+      return { cells, rows, columns: new ColumnStyleIndex(columns), runs, rules };
     }
     const id = context.sheetNodes[index]?.getAttributeNS(REL, "id");
     const path = context.paths.get(id) || `xl/worksheets/sheet${index + 1}.xml`;
@@ -685,7 +387,6 @@
     const rows = new Map();
     const columnRanges = [];
     const runs = new Map();
-    const rules = [];
     for (const row of xml?.getElementsByTagNameNS(MAIN, "row") || []) {
       const rowIndex = Number(row.getAttribute("r")) - 1;
       const styleIndex = Number(row.getAttribute("s"));
@@ -712,63 +413,7 @@
         if (inlineRuns) runs.set(address, inlineRuns);
       }
     }
-    const formattingGroups = xml?.getElementsByTagNameNS(MAIN, "conditionalFormatting") || [];
-    const needsRangeValues = Array.from(formattingGroups).some((group) =>
-      children(group, "cfRule").some((rule) =>
-        ["colorScale", "dataBar", "iconSet"].includes(rule.getAttribute("type"))));
-    const sheet = context.workbook.Sheets?.[context.workbook.SheetNames[index]] || {};
-    const numericCells = needsRangeValues ? Object.entries(sheet)
-      .filter(([address, cell]) => address[0] !== "!" && cell?.t === "n" && Number.isFinite(Number(cell.v)))
-      .map(([address, cell]) => ({ ...XLSX.utils.decode_cell(address), value: Number(cell.v) })) : [];
-    for (const group of formattingGroups) {
-      const ranges = (group.getAttribute("sqref") || "").split(/\s+/);
-      for (const item of children(group, "cfRule")) {
-        const type = item.getAttribute("type");
-        const style = context.differentials[Number(item.getAttribute("dxfId"))];
-        if (!style && !["colorScale", "dataBar", "iconSet"].includes(type)) continue;
-        const rule = {
-          type,
-          operator: item.getAttribute("operator"),
-          text: item.getAttribute("text"),
-          formulas: children(item, "formula").map((formula) => formula.textContent),
-          style,
-          priority: Number(item.getAttribute("priority") || 9999),
-          stopIfTrue: item.getAttribute("stopIfTrue") === "1",
-        };
-        for (const rangeText of ranges) {
-          if (!rangeText) continue;
-          try {
-            const range = XLSX.utils.decode_range(rangeText);
-            const entry = { ...rule, range };
-            if (["colorScale", "dataBar", "iconSet"].includes(type)) {
-              const values = numericCells.filter((cell) => cell.r >= range.s.r && cell.r <= range.e.r &&
-                cell.c >= range.s.c && cell.c <= range.e.c).map((cell) => cell.value).sort((a, b) => a - b);
-              if (!values.length) continue;
-              const detail = child(item, type);
-              const limits = children(detail, "cfvo");
-              if (type === "colorScale") {
-                const colors = children(detail, "color").map((item) => color(item, context.theme));
-                entry.points = limits.map((limit, i) => ({
-                  value: threshold(limit, values), color: colors[i],
-                })).filter((point) => Number.isFinite(point.value) && point.color);
-              } else if (type === "dataBar") {
-                entry.bounds = [threshold(limits[0], values), threshold(limits[1], values)];
-                entry.barColor = color(child(detail, "color"), context.theme) || "#638ec6";
-              } else {
-                entry.thresholds = limits.map((limit) => threshold(limit, values));
-                entry.iconSet = detail?.getAttribute("iconSet") || "3Arrows";
-                entry.reverse = detail?.getAttribute("reverse") === "1";
-                entry.hideValue = detail?.getAttribute("showValue") === "0";
-              }
-            }
-            rules.push(entry);
-          }
-          catch { /* Ignore malformed conditional-format ranges. */ }
-        }
-      }
-    }
-    rules.sort((a, b) => a.priority - b.priority);
-    return { cells, rows, columns: new ColumnStyleIndex(columnRanges), runs, rules };
+    return { cells, rows, columns: new ColumnStyleIndex(columnRanges), runs, rules: readRules(xml, context) };
   }
 
   function extract(workbook) {
@@ -1304,19 +949,6 @@
     });
   }
 
-  function validationRanges(sqref) {
-    const ranges = [];
-    for (const part of String(sqref || "").trim().split(/\s+/)) {
-      if (!part) continue;
-      try {
-        ranges.push(XLSX.utils.decode_range(part.replace(/\$/g, "")));
-      } catch {
-        // Skip a validation reference the grid cannot address.
-      }
-    }
-    return ranges;
-  }
-
   function cleanFormula(value) {
     return String(value ?? "").replace(/\s+/g, " ").trim();
   }
@@ -1396,7 +1028,7 @@
         const xml = paths[index] ? parse(files, paths[index]) : null;
         const rules = [];
         for (const node of xml?.getElementsByTagNameNS(MAIN, "dataValidation") || []) {
-          const ranges = validationRanges(node.getAttribute("sqref"));
+          const ranges = rangesOf(node.getAttribute("sqref"));
           const message = describeValidation(node);
           if (!ranges.length || !message) continue;
           rules.push({ ranges, message, messageKo: describeValidationKo(node) });
@@ -1423,7 +1055,6 @@
     extract,
     styleContext,
     extractSheet,
-    conditionalFormats,
     freezePanes,
     outlines,
     filters,

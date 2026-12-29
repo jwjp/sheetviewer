@@ -113,21 +113,24 @@
       }
     }
 
+    // Each side of the range keeps the sign that tells whether it moves with the formula.
+    function join(left, right) {
+      const joined = { type: "ref", sheet: left.sheet, fixed: left.fixed && right.fixed, moves: {} };
+      for (const side of ["r1", "c1", "r2", "c2"]) {
+        const from = (side.endsWith("1") ? right[side] < left[side] : right[side] > left[side]) ? right : left;
+        joined[side] = from[side];
+        joined.moves[side] = from.moves[side];
+      }
+      return joined;
+    }
+
     function range() {
       let left = primary();
       while (take(":")) {
         const right = primary();
         // The second cell of Sheet1!A1:B2 is on the same sheet.
         if (left.type === "ref" && right.type === "ref" && !right.sheet) {
-          left = {
-            type: "ref",
-            sheet: left.sheet,
-            r1: Math.min(left.r1, right.r1),
-            r2: Math.max(left.r2, right.r2),
-            c1: Math.min(left.c1, right.c1),
-            c2: Math.max(left.c2, right.c2),
-            fixed: left.fixed && right.fixed,
-          };
+          left = join(left, right);
         } else left = { type: "range", left, right };
       }
       return left;
@@ -174,13 +177,21 @@
       if (columns) {
         const [a, b] = [columnIndex(columns[2]), columnIndex(columns[4])];
         if (Math.max(a, b) > LAST_COL) fail();
-        return { type: "ref", sheet, r1: 1, r2: LAST_ROW, c1: Math.min(a, b), c2: Math.max(a, b), fixed: Boolean(columns[1] && columns[3]) };
+        const [first, last] = a <= b ? [columns[1], columns[3]] : [columns[3], columns[1]];
+        return {
+          type: "ref", sheet, r1: 1, r2: LAST_ROW, c1: Math.min(a, b), c2: Math.max(a, b), fixed: Boolean(first && last),
+          moves: { r1: false, r2: false, c1: !first, c2: !last },
+        };
       }
       const rows = match(ROWS);
       if (rows) {
         const [a, b] = [Number(rows[2]), Number(rows[4])];
         if (Math.min(a, b) < 1 || Math.max(a, b) > LAST_ROW) fail();
-        return { type: "ref", sheet, r1: Math.min(a, b), r2: Math.max(a, b), c1: 1, c2: LAST_COL, fixed: Boolean(rows[1] && rows[3]) };
+        const [first, last] = a <= b ? [rows[1], rows[3]] : [rows[3], rows[1]];
+        return {
+          type: "ref", sheet, r1: Math.min(a, b), r2: Math.max(a, b), c1: 1, c2: LAST_COL, fixed: Boolean(first && last),
+          moves: { r1: !first, r2: !last, c1: false, c2: false },
+        };
       }
       const start = at;
       const cell = match(CELL);
@@ -190,7 +201,10 @@
         at = start;
         return null;
       }
-      return { type: "ref", sheet, r1: row, r2: row, c1: col, c2: col, fixed: Boolean(cell[1] && cell[3]) };
+      return {
+        type: "ref", sheet, r1: row, r2: row, c1: col, c2: col, fixed: Boolean(cell[1] && cell[3]),
+        moves: { r1: !cell[3], r2: !cell[3], c1: !cell[1], c2: !cell[1] },
+      };
     }
 
     // The part of a table reference between its outer brackets.

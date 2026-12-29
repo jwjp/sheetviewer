@@ -1,11 +1,13 @@
 // Hidden rows, frozen panes, and formatting that SheetJS does not copy onto the sheet.
-// XLS comes from BIFF records. ODS comes from the package XML.
+// XLS comes from BIFF records, XLSB from the same kind of records in a package. ODS comes from the package XML.
 // Loaded as a classic script in the browser and as CommonJS from node:test.
 (function (root, factory) {
-  const api = factory(typeof require === "function" ? require("./legacy-styles.js") : root.LegacyStyles);
-  if (typeof module === "object" && module.exports) module.exports = api;
+  const node = typeof module === "object" && module.exports;
+  const part = (file, name) => (node ? require(file) : root[name]);
+  const api = factory(part("./legacy-styles.js", "LegacyStyles"), part("./xls-rules.js", "XlsRules"), part("./xlsb-parts.js", "XlsbParts"));
+  if (node) module.exports = api;
   else root.BinarySheet = api;
-})(typeof globalThis !== "undefined" ? globalThis : this, function (LegacyStyles) {
+})(typeof globalThis !== "undefined" ? globalThis : this, function (LegacyStyles, XlsRules, XlsbParts) {
   "use strict";
 
   const MAX_REPEAT = 100000;
@@ -99,7 +101,7 @@
   }
 
   function applyBiffStyles(workbook, data) {
-    const styles = LegacyStyles.biffStyles(data);
+    const styles = LegacyStyles.biffStyles(data, XlsRules.collector);
     const places = sheetPlaces(data);
     if (places.length !== workbook.SheetNames.length) return;
     places.forEach((place, index) => {
@@ -296,6 +298,7 @@
   async function prepare(workbook, input, kind) {
     try {
       if (kind === "xls") applyBiff(workbook);
+      if (kind === "xlsb") XlsbParts.addParts(workbook?.files);
       // A worker cannot read XML, so the page does this part.
       if (kind === "ods" && input && typeof DOMParser !== "undefined") await applyOds(workbook, input);
     } catch (error) {

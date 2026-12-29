@@ -84,47 +84,6 @@ test("column styles continue past column 200", () => {
   assert.equal(styles.columnStyles[0].get(260), undefined);
 });
 
-test("expression rules adjust relative references and reject unknown formulas", () => {
-  const rules = [{
-    type: "expression",
-    formulas: ["A1>100"],
-    style: { color: "#cc0000" },
-    range: { s: { r: 0, c: 0 }, e: { r: 1, c: 0 } },
-  }];
-  const valueAt = (row) => ({ t: "n", v: row === 0 ? 150 : 40 });
-  assert.equal(CellStyles.conditionalFormats(rules, 0, 0, valueAt(0), valueAt).color, "#cc0000");
-  assert.equal(CellStyles.conditionalFormats(rules, 1, 0, valueAt(1), valueAt), null);
-
-  const absolute = [{
-    type: "expression",
-    formulas: ["$A$1>100"],
-    style: { color: "#cc0000" },
-    range: { s: { r: 0, c: 0 }, e: { r: 1, c: 0 } },
-  }];
-  assert.equal(CellStyles.conditionalFormats(absolute, 1, 0, valueAt(1), valueAt).color, "#cc0000");
-
-  const combined = [{
-    type: "expression",
-    formulas: ['AND(A1+5>=20,NOT(ISBLANK(A1)),EXACT(B1,"Yes"))'],
-    style: { color: "#00aa55" },
-    range: { s: { r: 0, c: 0 }, e: { r: 0, c: 0 } },
-  }];
-  const cells = (row, column) => {
-    if (column === 0) return { t: "n", v: 16 };
-    if (column === 1) return { t: "s", v: "Yes" };
-    return null;
-  };
-  assert.equal(CellStyles.conditionalFormats(combined, 0, 0, cells(0, 0), cells).color, "#00aa55");
-
-  const unknown = [{
-    type: "expression",
-    formulas: ["SUM(A1:A2)>1"],
-    style: { color: "#cc0000" },
-    range: { s: { r: 0, c: 0 }, e: { r: 0, c: 0 } },
-  }];
-  assert.equal(CellStyles.conditionalFormats(unknown, 0, 0, valueAt(0), valueAt), null);
-});
-
 test("sheet visibility, frozen panes, validation, and filters are read from worksheet XML", () => {
   const workbook = readWorkbook(packageFiles({
     "xl/workbook.xml": `<?xml version="1.0" encoding="UTF-8"?>

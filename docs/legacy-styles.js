@@ -44,7 +44,22 @@
     (ink) => `repeating-linear-gradient(45deg, ${ink} 0 3px, transparent 3px 7px)`,
     (ink) => `repeating-linear-gradient(-45deg, ${ink} 0 3px, transparent 3px 7px)`,
   ];
+  const pattern = (kind, ink) => (PATTERNS[kind] || lightPattern)(ink);
   const lightPattern = (ink) => `repeating-linear-gradient(45deg, ${ink} 0 1px, transparent 1px 6px)`;
+
+  // The colors of the Office theme, which a file of Excel 2007 and later names by number.
+  const THEME = "ffffff 000000 eeece1 1f497d 4f81bd c0504d 9bbb59 8064a2 4bacc6 f79646 0000ff 800080".split(" ").map((value) => `#${value}`);
+
+  /** A color that is stored as a number in a palette (1), as red, green, and blue (2), or by its place in the theme (3). */
+  function exactColor(type, value, tint, colorOf) {
+    if (type === 1) return colorOf(value);
+    const base = type === 2 ? hex(value & 255, (value >>> 8) & 255, (value >>> 16) & 255) : type === 3 ? THEME[value] : null;
+    if (!base || !tint) return base || null;
+    return hex(...[1, 3, 5].map((start) => {
+      const part = parseInt(base.slice(start, start + 2), 16);
+      return Math.max(0, Math.min(255, Math.round(tint < 0 ? part * (1 + tint) : part + (255 - part) * tint)));
+    }));
+  }
 
   // Records that start with a row, a column, and the format of one cell.
   const SINGLE = new Set([0x0006, 0x0201, 0x0203, 0x0204, 0x0205, 0x00d6, 0x00fd, 0x027e]);
@@ -98,19 +113,19 @@
       const line = LINES[(first >>> (index * 4)) & 15];
       if (line) style[`border${side}`] = `${line} ${colorOf(colors[index]) || "#000000"}`;
     });
-    const pattern = second >>> 26;
+    const kind = second >>> 26;
     const fills = view.getUint16(at + 18, true);
     const front = colorOf(fills & 127);
-    if (pattern === 1 && front) Object.assign(style, { backgroundColor: front, backgroundPattern: "none" });
-    else if (pattern > 1) {
+    if (kind === 1 && front) Object.assign(style, { backgroundColor: front, backgroundPattern: "none" });
+    else if (kind > 1) {
       style.backgroundColor = colorOf((fills >> 7) & 127) || "#ffffff";
-      style.backgroundPattern = (PATTERNS[pattern] || lightPattern)(front || "#000000");
+      style.backgroundPattern = pattern(kind, front || "#000000");
     }
     return style;
   }
 
   // Colors outside the palette, which Excel 2007 and later store next to the format.
-  function readExact(view, at, length, style) {
+  function readExact(view, at, length, style, colorOf) {
     const count = view.getUint16(at + 18, true);
     const end = at + length;
     let cursor = at + 20;
@@ -118,8 +133,10 @@
       const kind = view.getUint16(cursor, true);
       const size = view.getUint16(cursor + 2, true);
       if (size < 4 || cursor + size > end) return;
-      if (size >= 20 && view.getUint16(cursor + 4, true) === 2) {
-        const value = hex(view.getUint8(cursor + 8), view.getUint8(cursor + 9), view.getUint8(cursor + 10));
+      const type = size >= 20 ? view.getUint16(cursor + 4, true) : 0;
+      const value = type === 2 || type === 3
+        ? exactColor(type, view.getUint32(cursor + 8, true), view.getInt16(cursor + 6, true) / 32767, colorOf) : null;
+      if (value) {
         const side = { 7: "Top", 8: "Bottom", 9: "Left", 10: "Right" }[kind];
         if (kind === 4 && style.backgroundPattern === "none") style.backgroundColor = value;
         else if (kind === 13) style.color = value;
@@ -129,8 +146,47 @@
     }
   }
 
-  /** The formatting of every sheet in a BIFF8 stream, by the place of its first record. */
-  function biffStyles(data) {
+  /** Names that formulas give by number: those of sheets and those that the reader of a file defined. */
+  function biffNames(view) {
+    const sheets = [];
+    const names = [];
+    const books = [];
+    const links = [];
+    return {
+      add(op, at, length) {
+        if (op === 0x0085 && length >= 8) sheets.push(shortText(view, at + 7, view.getUint8(at + 6), length - 8));
+        else if (op === 0x01ae && length >= 4) books.push(view.getUint16(at + 2, true) === 0x0401);
+        else if (op === 0x0017 && length >= 2) {
+          const count = Math.min(view.getUint16(at, true), Math.floor((length - 2) / 6));
+          for (let index = 0; index < count; index += 1)
+            links.push([0, 2, 4].map((part) => view.getUint16(at + 2 + index * 6 + part, true)));
+        } else if (op === 0x0018 && length >= 15) {
+          const builtIn = view.getUint16(at, true) & 0x20;
+          names.push(builtIn ? null : shortText(view, at + 14, view.getUint8(at + 3), length - 15));
+        }
+      },
+      sheetOf(number) {
+        const [book, first, last] = links[number] || [];
+        return books[book] && first === last ? sheets[first] : null;
+      },
+      nameOf: (number) => names[number - 1],
+    };
+  }
+
+  /** Letters after a byte that says whether they take one byte or two. */
+  function shortText(view, at, count, room) {
+    const wide = room >= 0 && count ? view.getUint8(at) & 1 : 0;
+    let text = "";
+    for (let index = 0; index < count && (index + 1) * (wide + 1) <= room; index += 1)
+      text += String.fromCharCode(wide ? view.getUint16(at + 1 + index * 2, true) : view.getUint8(at + 1 + index));
+    return text;
+  }
+
+  /**
+   * The formatting of every sheet in a BIFF8 stream, by the place of its first record.
+   * `collectRules` reads the conditional formats, see xls-rules.js.
+   */
+  function biffStyles(data, collectRules) {
     const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
     const fonts = [];
     const formats = [];
@@ -140,12 +196,14 @@
     let styles = null;
     let sheet = null;
     let depth = 0;
+    const named = biffNames(view);
+    let rules = null;
     const colorOf = (index) => (index < 8 ? PALETTE[index] : index === 65 ? "#ffffff" : palette[index - 8]) || null;
     const finish = () => {
       styles = formats.map((at) => readFormat(view, at, fonts, colorOf));
       for (const [at, length] of exact) {
         const style = styles[view.getUint16(at + 14, true)];
-        if (style) readExact(view, at, length, style);
+        if (style) readExact(view, at, length, style, colorOf);
       }
     };
     let cells = 0;
@@ -168,11 +226,14 @@
           if (!styles) finish();
           sheet = { cells: new Map(), rows: new Map(), columns: [], base: styles[15] || {} };
           sheets.set(offset, sheet);
+          rules = collectRules?.(data, view, { ...named, colorOf });
+          if (rules) sheet.rules = rules.rules;
         }
       } else if (op === 0x000a) {
         depth = Math.max(0, depth - 1);
         if (!depth) sheet = null;
       } else if (!sheet) {
+        named.add(op, at, length);
         if (op === 0x0031) fonts.push(readFont(view, at, length));
         else if (op === 0x00e0 && length >= 20) formats.push(at);
         else if (op === 0x087d && length >= 20) exact.push([at, length]);
@@ -185,6 +246,7 @@
         }
       } else if (depth === 1) {
         // Deeper records belong to a chart inside the sheet.
+        rules?.add(op, at, length);
         if (SINGLE.has(op) && length >= 6) put(view.getUint16(at, true), view.getUint16(at + 2, true), view.getUint16(at + 4, true));
         else if ((op === 0x00be || op === 0x00bd) && length >= 6) {
           const step = op === 0x00be ? 2 : 6;
@@ -387,5 +449,5 @@
     });
   }
 
-  return { biffStyles, odsStyles };
+  return { biffStyles, odsStyles, exactColor, pattern, LINES };
 });

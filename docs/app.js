@@ -104,6 +104,7 @@
     columnStylesBySheet: [],
     richTextBySheet: [],
     conditionalRulesBySheet: [],
+    conditionalFormats: null,
     defaultCellStyle: {},
     statCells: [],
     freeze: { rows: 0, cols: 0, rowStart: 0, colStart: 0, topRow: 0, topCol: 0 },
@@ -678,24 +679,52 @@
     const spans = state.filterSpansBySheet[index];
     if (!spans) return null;
     if (!spans.some((span) => r >= span.r1 && r <= span.r2)) return false;
-    const known = ["xlsx", "xlsm"].includes(state.extension) || state.workbook.Sheets[sheetName]["!filtering"];
+    const known = ["xlsx", "xlsm", "xlsb"].includes(state.extension) || state.workbook.Sheets[sheetName]["!filtering"];
     return known ? true : null;
+  }
+
+  function createCalc(options) {
+    return window.FormulaCalc.create(state.workbook, {
+      maxRows: MAX_ROWS,
+      maxCols: MAX_COLS,
+      columnName,
+      decodeRange: (ref) => XLSX.utils.decode_range(ref),
+      format: (pattern, value, date1904) => XLSX.SSF.format(pattern, value, { date1904 }),
+      tables: () => window.CellStyles.tables?.(state.workbook) || [],
+      filtered: rowIsFiltered,
+      ...options,
+    });
   }
 
   function ensureCalc() {
     if (!state.workbook || !window.FormulaCalc) return null;
-    if (!state.calc) {
-      state.calc = window.FormulaCalc.create(state.workbook, {
-        maxRows: MAX_ROWS,
-        maxCols: MAX_COLS,
-        columnName,
-        decodeRange: (ref) => XLSX.utils.decode_range(ref),
-        format: (pattern, value, date1904) => XLSX.SSF.format(pattern, value, { date1904 }),
-        tables: () => window.CellStyles.tables?.(state.workbook) || [],
-        filtered: rowIsFiltered,
-      });
-    }
+    state.calc ||= createCalc();
     return state.calc;
+  }
+
+  // Conditional formats follow the saved values, whether or not formulas are calculated.
+  function conditionalFormatAt(r, c) {
+    const rules = state.conditionalRulesBySheet[state.activeIndex];
+    if (!rules?.length) return null;
+    if (state.conditionalFormats?.rules !== rules) {
+      const { sheet } = state;
+      state.conditionalFormats = {
+        rules,
+        at: window.CellRules.create({
+          rules,
+          sheet: activeSheetName(),
+          calc: createCalc({ saved: true }),
+          eachValue: (visit) => {
+            for (const [address, cell] of Object.entries(sheet)) {
+              if (address[0] === "!" || cell?.v == null) continue;
+              const place = XLSX.utils.decode_cell(address);
+              visit(place.r, place.c, cell.t === "e" ? null : cell.v);
+            }
+          },
+        }),
+      };
+    }
+    return state.conditionalFormats.at(r, c);
   }
 
   // A null result means the cell is not a formula, or the formula could not be calculated.
@@ -1072,7 +1101,7 @@
         // HanCell rich text can include hs:size, which SheetJS cannot render as HTML.
         cellHTML: false,
         cellStyles: true,
-        bookFiles: ["xlsx", "xlsm", "cell", "xls"].includes(ext),
+        bookFiles: ["xlsx", "xlsm", "xlsb", "cell", "xls"].includes(ext),
       }, ext);
       let workbook;
       if (isText) workbook = await readTextWorkbook(buffer, ext, textOptions);
@@ -1102,6 +1131,7 @@
       state.columnStylesBySheet = [];
       state.richTextBySheet = [];
       state.conditionalRulesBySheet = [];
+      state.conditionalFormats = null;
       state.defaultCellStyle = {};
       state.freezeBySheet = [];
       state.outlineInfo = [];
@@ -1159,7 +1189,7 @@
   // Resolves to false when another file was opened in the meantime.
   async function loadWorkbookExtras(workbook, ext) {
     let objects = { sheets: [], urls: [] };
-    if (["xlsx", "xlsm", "cell"].includes(ext)) {
+    if (["xlsx", "xlsm", "xlsb", "cell"].includes(ext)) {
       try {
         objects = window.CellObjects.extract(workbook);
       } catch (error) {
@@ -1167,7 +1197,7 @@
       }
     }
     let cellStyles = null;
-    if (["xlsx", "xlsm", "cell", "xls", "ods"].includes(ext)) {
+    if (["xlsx", "xlsm", "xlsb", "cell", "xls", "ods"].includes(ext)) {
       try {
         cellStyles = await readFormatting(workbook);
       } catch (error) {
@@ -1674,14 +1704,12 @@
     return state.sheet[`${columnName(c)}${r + 1}`] || null;
   }
 
-  function formattingAt(address, r, c, cell) {
+  function formattingAt(address, r, c) {
     const base = state.stylesBySheet[state.activeIndex]?.get(address) ||
       state.rowStylesBySheet[state.activeIndex]?.get(r) ||
       state.columnStylesBySheet[state.activeIndex]?.get(c) ||
       state.defaultCellStyle;
-    const conditional = window.CellStyles.conditionalFormats(
-      state.conditionalRulesBySheet[state.activeIndex], r, c, cell, cellByPosition,
-    );
+    const conditional = conditionalFormatAt(r, c);
     return conditional ? { ...base, ...conditional } : base;
   }
 
@@ -1707,7 +1735,7 @@
     if (showingFormula) element.classList.add("shows-formula");
     const fill = cellFillColor(cell);
     if (fill) element.style.setProperty("--cell-fill", fill);
-    const formatting = formattingAt(address, r, c, cell);
+    const formatting = formattingAt(address, r, c);
     for (const [property, item] of Object.entries(formatting || {})) {
       if (property === "backgroundColor") element.style.setProperty("--cell-fill", item);
       else if (property === "backgroundPattern") element.style.setProperty("--cell-pattern", item);

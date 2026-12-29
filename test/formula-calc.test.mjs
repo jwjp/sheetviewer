@@ -308,6 +308,23 @@ test("dates keep to the end of a month and to Excel's calendar", () => {
   check({ "DATE(2026,1,1)": null, "HOUR(0.5)": "12" }, { book: { Workbook: { WBProps: { date1904: true } } } });
 });
 
+test("huge arguments end at once", () => {
+  const start = performance.now();
+  check({
+    "COMBIN(99999999999,50000000000)": "#NUM!",
+    "COMBIN(99999999999,2)": "5E+21",
+    "WORKDAY(1,99999999999)": "#NUM!",
+    "WORKDAY(DATE(2026,12,24),3,DATE(2026,12,25))=DATE(2026,12,30)": "TRUE",
+    "NETWORKDAYS(0,2958465)": "2113190",
+    'REPT("a",99999999999)': "#VALUE!",
+    "FACT(99999999999)": "#NUM!",
+    "SUM(A:E)": "6",
+    "FIXED(1E+300)": null,
+    "ROUND(1E+300,2)": "1E+300",
+  });
+  assert.ok(performance.now() - start < 1000);
+});
+
 test("approximate lookups halve the list as Excel does", () => {
   const cells = Object.fromEntries([10, 30, 20, 40, 50].map((v, r) => [`D${r + 1}`, { t: "n", v }]));
   check({

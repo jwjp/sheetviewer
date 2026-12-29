@@ -35,13 +35,15 @@
   const LAST_DATE = 2958465;
 
   // Excel counts a 29 February 1900 that never was, so earlier days are off by one.
+  const weekdayOf = (day) => (day + 6) % 7;
+
   function dateOf(serial) {
     if (!(serial >= 0 && serial < LAST_DATE + 1)) throw FormulaError.NUM;
     const day = Math.floor(serial);
     if (day === 0) return { year: 1900, month: 1, day: 0, weekday: 6 };
     if (day === 60) return { year: 1900, month: 2, day: 29, weekday: 3 };
     const date = new Date(Date.UTC(1899, 11, day < 60 ? 31 : 30) + day * DAY);
-    return { year: date.getUTCFullYear(), month: date.getUTCMonth() + 1, day: date.getUTCDate(), weekday: (day + 6) % 7 };
+    return { year: date.getUTCFullYear(), month: date.getUTCMonth() + 1, day: date.getUTCDate(), weekday: weekdayOf(day) };
   }
 
   function serialOf(year, month, day) {
@@ -126,6 +128,8 @@
 
   function rounded(value, places, method) {
     const digits = Math.trunc(places);
+    // Such a number has no digits after the point that Excel keeps.
+    if (Math.abs(value) >= 1e15 && digits >= 0) return value;
     const scaled = Number(shift(Math.abs(value), digits).toPrecision(15));
     const result = shift(method(scaled), -digits);
     return value < 0 ? -result || 0 : result;
@@ -513,7 +517,8 @@
   }
 
   const isWorkday = (serial, holidays) => {
-    const { weekday } = dateOf(serial);
+    // Not dateOf(), because a formula can span every day there is.
+    const weekday = weekdayOf(serial);
     return weekday !== 0 && weekday !== 6 && !holidays.has(serial);
   };
 
@@ -818,7 +823,10 @@
     const [n, k] = [Math.trunc(numberArg(a, 0)), Math.trunc(numberArg(b, 0))];
     if (n < 0 || k < 0 || k > n) throw FormulaError.NUM;
     let result = 1;
-    for (let i = 1; i <= Math.min(k, n - k); i += 1) result = (result * (n - i + 1)) / i;
+    for (let i = 1; i <= Math.min(k, n - k); i += 1) {
+      result = (result * (n - i + 1)) / i;
+      if (!Number.isFinite(result)) throw FormulaError.NUM;
+    }
     return Math.round(result);
   });
   define("PI", "", () => Math.PI);
@@ -1007,6 +1015,7 @@
     const digits = Math.trunc(numberArg(places, 2));
     if (digits > 20) throw unsupported();
     const number = rounded(numberArg(value, 0), digits, Math.round);
+    if (Math.abs(number) >= 1e15) throw unsupported();
     const text = Math.abs(number).toFixed(Math.max(0, digits));
     const grouped = given(plain) && toLogical(single(plain)) ? text : text.replace(/^\d+/, (whole) => whole.replace(/\B(?=(\d{3})+$)/g, ","));
     return number < 0 ? `-${grouped}` : grouped;
@@ -1132,6 +1141,7 @@
     const off = holidaySet(holidays);
     while (left) {
       day += step;
+      if (day < 0 || day > LAST_DATE) throw FormulaError.NUM;
       if (isWorkday(day, off)) left -= step;
     }
     return day;

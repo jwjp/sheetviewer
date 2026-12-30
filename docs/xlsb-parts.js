@@ -469,11 +469,12 @@
       const has = (bit) => Boolean(flags & (1 << bit));
       const colors = ["Series", "Negative", "Axis", "Markers", "First", "Last", "High", "Low"].map((name) => `<color${name}${from.color()}/>`).join("");
       const [high, low, weight, type] = [from.double(), from.double(), from.double(), from.long()];
-      const limit = (own, shared) => (has(shared) ? "group" : has(own) ? "individual" : "custom");
+      // The number is 0 unless it is the limit, which some programs forget to say in the flags.
+      const limit = (own, shared, number) => (has(shared) ? "group" : has(own) && !number ? "individual" : "custom");
       return `<sparklineGroup${attributes({
         type: ["line", "column", "stacked"][type], displayEmptyCellsAs: ["zero", "gap", "span"][(flags >> 1) & 3], lineWeight: weight,
         markers: has(3), high: has(4), low: has(5), first: has(6), last: has(7), negative: has(8), displayXAxis: has(9), rightToLeft: has(15),
-        maxAxisType: limit(11, 13), minAxisType: limit(12, 14), manualMax: high, manualMin: low,
+        maxAxisType: limit(11, 13, high), minAxisType: limit(12, 14, low), manualMax: high, manualMin: low,
       })}>${colors}<sparklines>`;
     }
 

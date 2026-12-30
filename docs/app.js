@@ -870,7 +870,15 @@
       }
       timer = setTimeout(parseHere, 120000);
       worker.onmessage = (event) => {
-        if (event.data?.fallback) parseHere();
+        if (event.data?.started) {
+          // A file that stops the worker would stop the page as well.
+          clearTimeout(timer);
+          timer = setTimeout(() => finish(reject, new Error("The workbook takes too long.")), 300000);
+          worker.onerror = (failed) => {
+            failed.preventDefault();
+            finish(reject, new Error(failed.message || "The workbook could not be parsed."));
+          };
+        } else if (event.data?.fallback) parseHere();
         else if (event.data?.error) finish(reject, new Error(event.data.error));
         else if (event.data?.workbook) {
           const { workbook } = event.data;

@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import { createDecipheriv, randomBytes } from "node:crypto";
 import { createRequire } from "node:module";
 import test from "node:test";
 import { contents } from "../scripts/build-vendor.mjs";
 import { lockOf, open } from "../unlock/index.mjs";
+import { blowfish, des, openCbc, rc2 } from "../unlock/old-ciphers.mjs";
 import { lockOdf, lockOffice, lockXls, makeOle } from "./locked-files.mjs";
 
 const require = createRequire(import.meta.url);
@@ -29,8 +31,8 @@ async function opensOnlyWith(password, locked, kind, expected) {
 }
 
 test("XLSX files open with their password only", async () => {
-  for (const agile of [true, false])
-    await opensOnlyWith("비밀 Pass1!", lockOffice(book("xlsx"), "비밀 Pass1!", { agile }), "office", "이름,값\n가,12");
+  for (const how of [{}, { agile: false }, { triple: true }])
+    await opensOnlyWith("비밀 Pass1!", lockOffice(book("xlsx"), "비밀 Pass1!", how), "office", "이름,값\n가,12");
 });
 
 test("XLS files open with their password only", async () => {
@@ -42,8 +44,22 @@ test("XLS files open with their password only", async () => {
 });
 
 test("ODS files open with their password only", async () => {
-  for (const whole of [true, false])
-    await opensOnlyWith("비밀", await lockOdf(book("ods"), "비밀", { whole }), "odf", "이름,값\n가,12");
+  for (const how of [{ whole: true }, {}, { old: true }])
+    await opensOnlyWith("비밀", await lockOdf(book("ods"), "비밀", how), "odf", "이름,값\n가,12");
+});
+
+test("the old ciphers give the published results", () => {
+  const key = (text) => new Uint8Array(Buffer.from(text, "hex"));
+  const hex = (words) => words.map((word) => word.toString(16).padStart(8, "0")).join("");
+  assert.equal(hex(blowfish(key("0000000000000000"))(0, 0)), "4ef997456198dd78");
+  assert.equal(hex(blowfish(key("0123456789abcdef"))(0x11111111, 0x11111111)), "61f9c3802281b096");
+  assert.equal(hex(des(key("133457799bbcdff1"))(0x85e81354, 0x0f0ab405)), "0123456789abcdef");
+  assert.equal(hex(rc2(key("88bca90e90875a7f0f79c384627bafb2"))(0x2269552a, 0xb0f85ca6)), "0000000000000000");
+  for (let turn = 0; turn < 50; turn += 1) {
+    const [secret, iv, data] = [24, 8, 400].map((size) => new Uint8Array(randomBytes(size)));
+    const decipher = createDecipheriv("des-ede3-cbc", secret, iv).setAutoPadding(false);
+    assert.deepEqual(Buffer.from(openCbc(des(secret), iv, data)), decipher.update(data));
+  }
 });
 
 test("ordinary, damaged, and other files are told apart", async () => {

@@ -265,6 +265,22 @@ test("bent words and a shape with a shadow follow the zoom of the grid", async (
   await expect.poll(async () => (await shape.boundingBox()).width).toBeGreaterThan(before * 1.05);
 });
 
+test("a shape of an XLS file looks as in the copy that Excel keeps with it", async ({ page }) => {
+  const DRAW = "http://schemas.openxmlformats.org/drawingml/2006";
+  const zip = new JSZip();
+  zip.file("drs/shapexml.xml", `<xdr:object xmlns:xdr="${DRAW}/spreadsheetDrawing" xmlns:a="${DRAW}/main"><xdr:sp><xdr:spPr><a:prstGeom prst="heart"/>
+    <a:solidFill><a:schemeClr val="accent2"/></a:solidFill><a:effectLst><a:softEdge rad="63500"/></a:effectLst></xdr:spPr></xdr:sp></xdr:object>`);
+  const look = await page.evaluate((bytes) => {
+    const shape = { kind: "rect", old: [], fill: "#c0504d", line: "#112233", width: 2, flipH: true, flipV: false, original: new Uint8Array(bytes) };
+    const items = [{ type: "shape", row: 0, col: 0, shape }, { type: "shape", row: 1, col: 0, shape: { ...shape, original: new Uint8Array([80, 75, 3, 4]) } }];
+    return window.CellObjects.extract({ SheetNames: ["S"], Sheets: { S: { "!drawings": { items, plain: 0 } } } }).sheets[0].items.map((item) => item.shape);
+  }, [...await zip.generateAsync({ type: "uint8array" })]);
+  expect(look[0]).toMatchObject({ kind: "heart", fill: "#c0504d", line: "#112233", width: 2, flipH: true, soft: expect.any(Number) });
+  // A copy that cannot be read leaves the old records.
+  expect(look[1]).toMatchObject({ kind: "rect", fill: "#c0504d" });
+  expect(look[1].original).toBeUndefined();
+});
+
 test("a tab without cells of its own shows an empty sheet", async ({ page }) => {
   const zip = await JSZip.loadAsync(workbookFile("a.xlsx", { One: [["first"]], Two: [["second"]] }).buffer);
   zip.remove("xl/worksheets/sheet2.xml");

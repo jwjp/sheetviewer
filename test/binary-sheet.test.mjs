@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { DOMParser } from "@xmldom/xmldom";
 import test from "node:test";
+import JSZip from "jszip";
 import { zipStore } from "./zip-store.mjs";
 import { CellStyles } from "./load-scripts.mjs";
 
@@ -148,4 +149,58 @@ test("xls and xlsb notes and hidden columns survive a SheetJS round trip", () =>
     assert.equal(sheet["!cols"][0].hidden, true, bookType);
     assert.equal(sheet["!cols"][1].hidden, false, bookType);
   }
+});
+
+const plainBook = (bookType) => {
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([["kept", 7]]), "One");
+  return XLSX.write(workbook, { bookType, type: "buffer" });
+};
+
+async function opens(bytes, kind) {
+  assert.throws(() => XLSX.read(bytes, { type: "array", cellStyles: true }), kind);
+  const workbook = await binary.read(new Uint8Array(bytes), { type: "array", cellStyles: true }, kind);
+  assert.equal(workbook.Sheets.One.A1.v, "kept", kind);
+  assert.equal(workbook.Sheets.One.B1.v, 7, kind);
+}
+
+test("a file with an empty part and lengths behind the parts opens", async () => {
+  const zip = await JSZip.loadAsync(plainBook("xlsx"));
+  zip.file("docProps/thumbnail.wmf", "");
+  const bytes = await zip.generateAsync({ type: "nodebuffer", streamFiles: true });
+  // The empty part has no length in front of it, and SheetJS would look for its end forever.
+  const at = bytes.indexOf("docProps/thumbnail.wmf") - 30;
+  assert.equal(bytes.readUInt16LE(at + 6) & 8, 8);
+  for (const compression of ["STORE", "DEFLATE"]) {
+    const file = await zip.generateAsync({ type: "nodebuffer", streamFiles: true, compression });
+    const workbook = await binary.read(new Uint8Array(file), { type: "array" }, "xlsx");
+    assert.equal(workbook.Sheets.One.A1.v, "kept", compression);
+  }
+});
+
+test("files that leave out or add harmless parts open", async () => {
+  const ods = await JSZip.loadAsync(plainBook("ods"));
+  ods.remove("styles.xml");
+  await opens(await ods.generateAsync({ type: "nodebuffer" }), "ods");
+
+  // ONLYOFFICE writes the colors that were used last into the styles.
+  const xlsb = await JSZip.loadAsync(plainBook("xlsb"));
+  const styles = await xlsb.file("xl/styles.bin").async("nodebuffer");
+  xlsb.file("xl/styles.bin", Buffer.concat([styles.subarray(0, 3), Buffer.from("b90400b40408050000001122 33ffba0400".replaceAll(" ", ""), "hex"), styles.subarray(3)]));
+  await opens(await xlsb.generateAsync({ type: "nodebuffer" }), "xlsb");
+
+  const theme = new JSZip();
+  theme.file("[Content_Types].xml", "<Types/>");
+  theme.file("theme/theme/theme1.xml", '<a:theme xmlns:a="x"><a:themeElements><a:clrScheme name="x"></a:clrScheme></a:themeElements></a:theme>');
+  const { CFB } = XLSX;
+  const file = CFB.read(plainBook("biff8"), { type: "buffer" });
+  const content = Buffer.from(CFB.find(file, "Workbook").content);
+  const first = 4 + content.readUInt16LE(2);
+  const added = record(0x0896, Buffer.concat([Buffer.from([0x96, 0x08]), Buffer.alloc(14), await theme.generateAsync({ type: "nodebuffer" })]));
+  // The places of the sheets move with the new record.
+  for (let at = 0; at + 4 <= content.length; at += 4 + content.readUInt16LE(at + 2))
+    if (content.readUInt16LE(at) === 0x0085) content.writeUInt32LE(content.readUInt32LE(at + 4) + added.length, at + 4);
+  const changed = CFB.utils.cfb_new();
+  CFB.utils.cfb_add(changed, "/Workbook", Buffer.concat([content.subarray(0, first), added, content.subarray(first)]));
+  await opens(CFB.write(changed, { type: "buffer" }), "xls");
 });

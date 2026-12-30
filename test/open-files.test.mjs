@@ -52,8 +52,9 @@ async function openWorkbook(bytes, ext) {
       },
     },
   });
-  assert.equal(replies.length, 1);
-  return replies[0];
+  assert.equal(replies.length, 2);
+  assert.equal(replies[0].started, true);
+  return replies[1];
 }
 
 function written(bookType) {

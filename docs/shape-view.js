@@ -129,6 +129,80 @@
     return parts.join("");
   }
 
+  // ---- Paths of ODS and XLS files ----
+
+  const COUNTS = { M: 2, L: 2, C: 6, Q: 4, T: 6, U: 6, A: 8, B: 8, W: 8, V: 8, X: 2, Y: 2, G: 4, R: 6, O: 6 };
+
+  /**
+   * Builds the paths of a form from the commands of ODS files, which are those of XLS files as well.
+   * R and O are T and U with the turn in place of the last angle. `area` is what the numbers count in. `step` takes a command with its numbers, and `finish` returns { paths } or null.
+   */
+  function pathMaker(area) {
+    const paths = [];
+    const fresh = () => ({ ...area, fill: "norm", stroke: true, commands: [] });
+    let path = fresh();
+    let [x, y] = [0, 0];
+    const degrees = (down, across) => angleOf(down, across) / DEGREE;
+    const add = (...command) => {
+      path.commands.push(command);
+      if (command[0] !== "Z" && command[0] !== "A") [x, y] = command.slice(-2);
+    };
+    // A part of an ellipse around a middle, from one angle on. `joined` draws a line to its start.
+    const round = (middleX, middleY, rx, ry, start, sweep, joined) => {
+      const place = (angle) => {
+        const inner = Math.atan2(rx * Math.sin((angle / 180) * Math.PI), ry * Math.cos((angle / 180) * Math.PI));
+        return [middleX + rx * Math.cos(inner), middleY + ry * Math.sin(inner)];
+      };
+      add(joined ? "L" : "M", ...place(start));
+      add("A", rx, ry, start * DEGREE, sweep * DEGREE);
+      [x, y] = place(start + sweep);
+    };
+    function step(letter, values = []) {
+      if (letter === "Z") add("Z");
+      else if (letter === "N") {
+        if (path.commands.length) paths.push(path);
+        path = fresh();
+      } else if (letter === "F") path.fill = "none";
+      else if (letter === "S") path.stroke = false;
+      const count = COUNTS[letter];
+      if (!count) return;
+      for (let at = 0, turn = 0; at + count <= values.length; at += count, turn += 1) {
+        const part = values.slice(at, at + count);
+        if (letter === "M") add(at ? "L" : "M", ...part);
+        else if ("LCQ".includes(letter)) add(letter, ...part);
+        else if (letter === "R" || letter === "O") round(...part, letter === "R" && path.commands.length);
+        else if (letter === "T" || letter === "U") {
+          const [middleX, middleY, rx, ry, from, to] = part;
+          const sweep = Math.abs(to - from) >= 360 ? 360 : (((to - from) % 360) + 360) % 360;
+          round(middleX, middleY, rx, ry, from, sweep, letter === "T" && path.commands.length);
+        } else if ("ABWV".includes(letter)) {
+          const [x1, y1, x2, y2, x3, y3, x4, y4] = part;
+          const [middleX, middleY] = [(x1 + x2) / 2, (y1 + y2) / 2];
+          const [from, to] = [degrees(y3 - middleY, x3 - middleX), degrees(y4 - middleY, x4 - middleX)];
+          const forward = (((to - from) % 360) + 360) % 360;
+          const sweep = letter === "W" || letter === "V" ? forward || 360 : forward ? forward - 360 : -360;
+          round(middleX, middleY, Math.abs(x2 - x1) / 2, Math.abs(y2 - y1) / 2, from, sweep, (letter === "A" || letter === "W") && path.commands.length);
+        } else if (letter === "G") {
+          const [rx, ry, from, sweep] = part;
+          const inner = Math.atan2(rx * Math.sin((from / 180) * Math.PI), ry * Math.cos((from / 180) * Math.PI));
+          round(x - rx * Math.cos(inner), y - ry * Math.sin(inner), rx, ry, from, sweep, true);
+        } else {
+          // A quarter of an ellipse. The ones that follow leave the other way.
+          const [toX, toY] = part;
+          const flat = (letter === "X") !== Boolean(turn % 2);
+          const bend = 0.5523;
+          if (flat) add("C", x + (toX - x) * bend, y, toX, toY - (toY - y) * bend, toX, toY);
+          else add("C", x, y + (toY - y) * bend, toX - (toX - x) * bend, toY, toX, toY);
+        }
+      }
+    }
+    const finish = () => {
+      step("N");
+      return paths.length ? { paths } : null;
+    };
+    return { step, finish };
+  }
+
   // ---- Shapes of XLS files ----
 
   // Where XLS files have the numbers of a shape by other rules: how to turn them into those of the
@@ -252,5 +326,5 @@
     return fits ? room : { left: 0, top: 0, right: 0, bottom: 0 };
   }
 
-  return { svg, textRoom, outlines, known, NUMBERS };
+  return { svg, textRoom, outlines, known, pathMaker, NUMBERS };
 });

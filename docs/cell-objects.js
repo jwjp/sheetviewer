@@ -146,15 +146,54 @@
   }
 
   /** What legacy formats hold, see xls-objects.js and ods-objects.js. */
+  /** The files in a package that an XLS file holds for a shape or the theme. */
+  function packed(bytes) {
+    const files = {};
+    try {
+      const { FullPaths, FileIndex } = window.XLSX.CFB.read(bytes, { type: "array" });
+      // The names start with a root of the reader's own.
+      FullPaths.forEach((path, index) => { if (FileIndex[index].content) files[path.replace(/^[^/]*\//, "")] = FileIndex[index]; });
+    } catch {
+      // A package that is cut off counts as empty.
+    }
+    return files;
+  }
+
+  /** How a shape of an XLS file looks in the way of XLSX files, which Excel keeps next to the old one. */
+  function originalLook(shape, theme, urls, imageUrls, key) {
+    const { original, ...old } = shape;
+    const files = packed(original);
+    const path = ["drs/shapexml.xml", "drs/connectorxml.xml"].find((name) => files[name]);
+    const root = path && xml(files, path)?.documentElement;
+    const node = root && Array.from(root.getElementsByTagName("*")).find((item) => ["sp", "cxnSp"].includes(local(item)));
+    if (!node) return old;
+    const rels = relations(files, path);
+    const look = shapeLook(node, theme, (blip) => {
+      const target = rels.get(blip.getAttributeNS(REL, "embed"))?.path;
+      const data = files[target]?.content;
+      return { url: data ? pictureUrl(data, target.split(".").pop().toLowerCase(), `${key}:${target}`, urls, imageUrls) : "", size: data ? pictureSize(data) : null };
+    });
+    if (!look) return old;
+    // Without a theme in the file, only the old records know the lines and shadows that it stands for.
+    const usual = theme.lines.length ? {} : { line: old.line, width: old.width, ...(old.shadow && !look.shadow ? { shadow: old.shadow } : {}) };
+    return { ...look, ...usual, flipH: old.flipH, flipV: old.flipV };
+  }
+
   function legacyItems(workbook, drawings, urls, imageUrls) {
+    let theme = null;
     let plain = drawings.plain || 0;
     const urlOf = (picture) => {
       const { data, type } = workbook.pictures?.[picture] || {};
       return { data, url: data ? pictureUrl(data, type === "bmp" ? "dib" : type, `picture:${picture}`, urls, imageUrls) : "" };
     };
-    const items = drawings.items.flatMap(({ picture, chart, ...item }) => {
+    const items = drawings.items.flatMap(({ picture, chart, ...item }, place) => {
+      if (item.shape?.original) {
+        theme ||= oldTheme(workbook);
+        item.shape = originalLook(item.shape, theme, urls, imageUrls, `original:${imageUrls.size}:${place}`);
+        if (item.shape.view && item.turn) item.shape.view.turn = item.turn;
+      }
       const filled = item.shape?.picture;
-      if (filled) {
+      if (filled && !filled.url) {
         const { index, tiled, tile, ...rest } = filled;
         const { data, url } = urlOf(index);
         const size = tiled && data ? { ...pictureSize(data), ...tile } : null;
@@ -426,6 +465,20 @@
       return child(entry, "srgbClr")?.getAttribute("val") || child(entry, "sysClr")?.getAttribute("lastClr") || "";
     };
     return { color, fills: listed("fillStyleLst"), lines: listed("lnStyleLst"), effects: listed("effectStyleLst") };
+  }
+
+  // The colors of the theme that Excel 2007 and 2010 start with, which their XLS files do not hold.
+  const USUAL_COLORS = {
+    dk1: "000000", lt1: "ffffff", dk2: "1f497d", lt2: "eeece1", accent1: "4f81bd", accent2: "c0504d",
+    accent3: "9bbb59", accent4: "8064a2", accent5: "4bacc6", accent6: "f79646", hlink: "0000ff", folHlink: "800080",
+  };
+
+  /** The theme of an XLS file. */
+  function oldTheme(workbook) {
+    const files = workbook.theme ? packed(workbook.theme) : {};
+    const path = Object.keys(files).find((name) => /theme\/theme\d*\.xml$/.test(name));
+    const theme = themeOf(path ? { "xl/theme/theme1.xml": files[path] } : {});
+    return { ...theme, color: (name) => theme.color(name) || USUAL_COLORS[SCHEME[name] || name] || "" };
   }
 
   const PRESET_COLORS = { black: "000000", white: "ffffff", red: "ff0000", green: "008000", blue: "0000ff", yellow: "ffff00", gray: "808080", orange: "ffa500" };

@@ -1152,6 +1152,8 @@
       }
       if (!workbook.SheetNames || workbook.SheetNames.length === 0)
         throw new Error("no sheets");
+      // Tabs without cells of their own, such as a macro module, are shown as empty sheets.
+      for (const name of workbook.SheetNames) workbook.Sheets[name] ||= {};
       await yieldToUi();
       if (replaced()) return;
       state.objectUrls.forEach((url) => URL.revokeObjectURL(url));
@@ -2059,18 +2061,19 @@
       const start = state.rowOffsets[row] ?? gridHeight();
       return start + (part ? part * ((state.rowOffsets[row + 1] ?? gridHeight()) - start) : 0);
     };
-    const left = across(originColumn, item.colPart) + (item.colOff || 0) / EMU_PER_PIXEL;
-    const top = down(originRow, item.rowPart) + (item.rowOff || 0) / EMU_PER_PIXEL;
+    const pixels = (length) => ((length || 0) / EMU_PER_PIXEL) * state.zoom;
+    const left = across(originColumn, item.colPart) + pixels(item.colOff);
+    const top = down(originRow, item.rowPart) + pixels(item.rowOff);
     let right;
     let bottom;
     if (Number.isFinite(item.toCol) && Number.isFinite(item.toRow)) {
       const endColumn = Math.max(originColumn, Math.min(state.colCount, item.toCol));
       const endRow = Math.max(originRow, Math.min(state.rowCount, item.toRow));
-      right = across(endColumn, item.toColPart) + (item.toColOff || 0) / EMU_PER_PIXEL;
-      bottom = down(endRow, item.toRowPart) + (item.toRowOff || 0) / EMU_PER_PIXEL;
+      right = across(endColumn, item.toColPart) + pixels(item.toColOff);
+      bottom = down(endRow, item.toRowPart) + pixels(item.toRowOff);
     } else if (item.extCx || item.extCy) {
-      right = left + Math.max(item.extCx || 0, item.type === "shape" ? 0 : 24 * EMU_PER_PIXEL) / EMU_PER_PIXEL;
-      bottom = top + Math.max(item.extCy || 0, item.type === "shape" ? 0 : 18 * EMU_PER_PIXEL) / EMU_PER_PIXEL;
+      right = left + pixels(Math.max(item.extCx || 0, item.type === "shape" ? 0 : 24 * EMU_PER_PIXEL));
+      bottom = top + pixels(Math.max(item.extCy || 0, item.type === "shape" ? 0 : 18 * EMU_PER_PIXEL));
     } else {
       right = left + 180;
       bottom = top + 100;
@@ -2116,9 +2119,18 @@
     for (const run of runs) {
       const span = document.createElement("span");
       span.textContent = run.text;
-      if (run.size) span.style.fontSize = `${run.size}px`;
+      if (run.size) span.style.fontSize = `${run.size}pt`;
       if (run.color && (onDark || !isPale(run.color))) span.style.color = run.color;
       if (run.bold) span.style.fontWeight = "700";
+      if (run.italic) span.style.fontStyle = "italic";
+      if (run.family) span.style.fontFamily = `"${run.family.replace(/["\\]/g, "")}", ${getComputedStyle(document.body).fontFamily}`;
+      if (run.stroke) span.style.webkitTextStroke = `${run.stroke.width}px ${run.stroke.color}`;
+      const effects = window.ShapeEffects.css(run);
+      if (effects) Object.assign(span.style, { filter: effects, display: "inline-block", whiteSpace: "pre-wrap" });
+      if (run.gradient?.stops.length > 1) {
+        const stops = run.gradient.stops.map((stop) => `${stop.color} ${Math.round(stop.at * 100)}%`).join(", ");
+        Object.assign(span.style, { backgroundImage: `linear-gradient(${Math.round((run.gradient.angle || 0) + 90)}deg, ${stops})`, backgroundClip: "text", color: "transparent" });
+      }
       node.append(span);
     }
   }
@@ -2131,6 +2143,22 @@
     return graphic;
   }
 
+  /** The words of a WordArt shape in its form, or null where the form is not known. */
+  function bentWords(item, box, text) {
+    const { number, old, path, ...bend } = item.bend;
+    const [top, right, bottom, left] = ["Top", "Right", "Bottom", "Left"].map((side) => parseFloat(text.style[`padding${side}`]) || 0);
+    const [w, h] = [box.width - left - right, box.height - top - bottom];
+    if (number) Object.assign(bend, window.WordArt.oldForm(number, old));
+    if (path) bend.edges = window.ShapeView.outlines({ path }, w, h);
+    const image = window.WordArt.draw({ ...item, bend }, w, h);
+    if (!image) return null;
+    const words = document.createElement("div");
+    words.className = "grid-object-form";
+    Object.assign(words.style, { left: `${left}px`, top: `${top}px`, width: `${w}px`, height: `${h}px` });
+    words.append(image);
+    return words;
+  }
+
   // Drawings are placed for the whole sheet once and rebuilt only when the
   // layout changes, not on every scroll.
   function renderGridObjects() {
@@ -2140,7 +2168,9 @@
       host.className = "grid-objects";
       elements.gridInner.append(host);
     }
-    host.style.top = `${-scrollShift}px`;
+    // The objects are drawn in their own size, and the zoom of the grid scales them as a whole.
+    host.style.zoom = String(state.zoom);
+    host.style.top = `${-scrollShift / state.zoom}px`;
     if (host.dataset.layout === String(state.layoutVersion)) return;
     host.dataset.layout = String(state.layoutVersion);
     host.replaceChildren();
@@ -2148,7 +2178,7 @@
     if (!objects) return;
     for (const item of objects.stacked || objects.items) {
       if (item.row >= state.rowCount || item.col >= state.colCount) continue;
-      const box = objectBox(item);
+      const box = Object.fromEntries(Object.entries(objectBox(item)).map(([side, length]) => [side, length / state.zoom]));
       const node = document.createElement("div");
       node.className = `grid-object grid-object-${item.type === "image" ? "image" : item.type}`;
       node.style.left = `${box.left}px`;
@@ -2159,6 +2189,11 @@
       if (item.shape) {
         node.classList.add("grid-object-shaped");
         node.innerHTML = window.ShapeView.svg(item.shape, box.width, box.height);
+      }
+      const effects = item.type === "image" && window.ShapeEffects.css(item);
+      if (effects) {
+        node.style.filter = effects;
+        node.style.overflow = "visible";
       }
       if (item.type === "image" && item.url) {
         const picture = document.createElement("img");
@@ -2171,12 +2206,20 @@
         text.className = `grid-object-words${item.middle ? " is-middle" : ""}${item.center ? " is-center" : ""}`;
         if (item.shape) {
           const room = window.ShapeView.textRoom(item.shape, box.width, box.height);
-          text.style.padding = [4 + room.top, 6 + room.right, 4 + room.bottom, 6 + room.left].map((side) => `${Math.round(side)}px`).join(" ");
+          const sides = [4 + room.top, 6 + room.right, 4 + room.bottom, 6 + room.left];
+          // In a flat shape the words need the room more than the space around them does.
+          const share = Math.min(1, Math.max(0, box.height - 16) / (sides[0] + sides[2]));
+          text.style.padding = sides.map((side, index) => `${Math.round(index % 2 ? side : side * share)}px`).join(" ");
         }
         const words = document.createElement("div");
-        appendTextRuns(words, item, Boolean(item.shape?.fill && !isPale(item.shape.fill)));
+        appendTextRuns(words, item, Boolean(item.shape && (item.shape.picture || item.shape.pattern || (item.shape.fill && !isPale(item.shape.fill)))));
         text.append(words);
-        node.append(text);
+        const bent = item.bend && bentWords(item, box, text);
+        if (bent) node.classList.add("grid-object-shaped");
+        node.append(bent || text);
+        // Words on a shape that is seen from the side lie on its front.
+        const { matrix } = item.shape?.view ? window.ShapeEffects.tiltOf(item.shape, box.width, box.height) : {};
+        if (matrix) Object.assign(node.lastChild.style, { transform: `matrix(${matrix.join(", ")})`, transformOrigin: "0 0" });
       } else if (item.type === "shape") {
         // Nothing but the drawing.
       } else if (item.chartData) {

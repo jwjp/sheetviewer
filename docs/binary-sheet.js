@@ -375,7 +375,7 @@
     if (!content) return;
     applyOdsStyles(workbook, content, shared);
     applyOdsHints(workbook, odsSheetHints(content, settings));
-    const paths = OdsParts.neededPaths(content);
+    const paths = OdsParts.neededPaths(content, shared);
     const [body] = Array.from(content.getElementsByTagName("*")).filter((node) => node.localName === "spreadsheet");
     const tables = Array.from(body?.childNodes || []).filter((node) => node.localName === "table");
     const { sheets, pictures } = OdsParts.objectsOf(tables, await zipFiles(input, paths), parseXml, LegacyStyles.odsStyleBook(content, shared));

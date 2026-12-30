@@ -410,7 +410,7 @@
         } else if (["styles", "automatic-styles"].includes(group.localName)) {
           for (const node of kids(group)) {
             const family = node.getAttribute("style:family");
-            if (node.localName === "gradient" || node.localName === "marker") drawn.set(`${node.localName} ${node.getAttribute("draw:name")}`, node);
+            if (["gradient", "marker", "hatch", "fill-image"].includes(node.localName)) drawn.set(`${node.localName} ${node.getAttribute("draw:name")}`, node);
             if (node.localName === "default-style") defaults.set(family, node);
             else if (node.localName === "style") {
               nodes.set(`${family} ${node.getAttribute("style:name")}`, node);

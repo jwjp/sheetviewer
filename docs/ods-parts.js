@@ -378,7 +378,7 @@
 
   /** The path of a custom shape, in the form that shape-view.js takes, or null. */
   function customPath(geometry, size) {
-    const text = geometry?.getAttribute("draw:enhanced-path");
+    const text = geometry?.getAttribute("drawooo:enhanced-path") || geometry?.getAttribute("draw:enhanced-path");
     if (!text) return null;
     const { get, area } = numbersOf(geometry, size);
     const paths = [];
@@ -506,6 +506,9 @@
 
   const percent = (text) => (text ? parseFloat(text) / 100 : 1);
 
+  /** An angle in degrees. Without a unit the number counts tenths of one. */
+  const angleOf = (text) => (/[a-z]/i.test(text || "") ? parseFloat(text) * (/grad$/.test(text) ? 0.9 : /rad$/.test(text) ? 180 / Math.PI : 1) : Number(text || 0) / 10) || 0;
+
   function gradientOf(node) {
     if (!node) return null;
     const ink = (side) => {
@@ -516,9 +519,7 @@
     const [first, last] = [ink("start"), ink("end")];
     if (!first || !last) return null;
     const border = percent(node.getAttribute("draw:border") || "0%");
-    const angle = node.getAttribute("draw:angle") || "0";
-    // Without a unit the number counts tenths of a degree.
-    const turned = /[a-z]/i.test(angle) ? parseFloat(angle) * (angle.endsWith("rad") ? 180 / Math.PI : 1) : Number(angle) / 10;
+    const turned = angleOf(node.getAttribute("draw:angle"));
     const style = node.getAttribute("draw:style");
     if (style === "axial") {
       return { angle: 90 - turned, stops: [{ at: border / 2, color: first }, { at: 0.5, color: last }, { at: 1 - border / 2, color: first }] };
@@ -528,6 +529,60 @@
   }
 
   /** How a shape looks, for shape-view.js, or null when its form is not known. */
+  /** A hatch or a picture as the fill of a shape. */
+  function dressOf(get, book) {
+    const kind = get("draw:fill");
+    if (kind === "hatch") {
+      const source = book.drawn("hatch", get("draw:fill-hatch-name"));
+      if (!source) return {};
+      const angle = angleOf(source.getAttribute("draw:rotation"));
+      const turns = { double: [0, 90], triple: [0, 90, 45] }[source.getAttribute("draw:style")] || [0];
+      return {
+        hatch: {
+          turns: turns.map((turn) => angle + turn), gap: emu(source.getAttribute("draw:distance")) / 9525 || 4,
+          ink: solid(source.getAttribute("draw:color")) || "#000000", back: get("draw:fill-hatch-solid") === "true" ? solid(get("draw:fill-color")) : "",
+        },
+      };
+    }
+    if (kind !== "bitmap") return {};
+    const index = book.picture(pathOf(book.drawn("fill-image", get("draw:fill-image-name"))));
+    if (index == null) return {};
+    const repeat = get("style:repeat") || "repeat";
+    const [w, h] = ["width", "height"].map((side) => emu(get(`draw:fill-image-${side}`)) / 9525);
+    const words = (get("draw:fill-image-ref-point") || (repeat === "repeat" ? "top-left" : "center")).split("-");
+    const corner = `${words.includes("top") ? "t" : words.includes("bottom") ? "b" : ""}${words.includes("left") ? "l" : words.includes("right") ? "r" : ""}` || "ctr";
+    const opacity = percent(get("draw:opacity"));
+    return { picture: { index, ...(opacity < 1 ? { opacity } : {}), ...(repeat === "stretch" ? {} : { tiled: true, corner, ...(w >= 1 && h >= 1 ? { tile: { w, h } } : {}) }) } };
+  }
+
+  /** The shadow and the depth of a shape. */
+  function effectsOf(get, geometry) {
+    const found = {};
+    const size = (name) => emu(get(name)) / 9525;
+    if (get("draw:shadow") === "visible") {
+      found.shadow = {
+        color: solid(get("draw:shadow-color")) || "#808080", opacity: percent(get("draw:shadow-opacity")),
+        dx: size("draw:shadow-offset-x"), dy: size("draw:shadow-offset-y"), blur: size("loext:shadow-blur"),
+      };
+    }
+    if (size("loext:glow-radius") > 0) found.glow = { color: solid(get("loext:glow-color")) || "#000000", opacity: percent(get("loext:glow-opacity")), radius: size("loext:glow-radius") };
+    if (size("loext:softedge-radius") > 0) found.soft = size("loext:softedge-radius");
+    if (geometry?.getAttribute("draw:extrusion") === "true") {
+      const pair = (name, usual) => {
+        const values = (geometry.getAttribute(name) || "").trim().split(/\s+/).map(parseFloat);
+        return values.length > 1 && values.every(Number.isFinite) ? values : usual;
+      };
+      const [amount, angle] = pair("draw:extrusion-skew", [50, -135]);
+      const [lat, lon] = pair("draw:extrusion-rotation-angle", [0, 0]);
+      found.depth = Math.min(400, emu((geometry.getAttribute("draw:extrusion-depth") || "").trim().split(/\s+/)[0]) / 9525 || 48);
+      const turn = (angle / 180) * Math.PI;
+      found.view = Math.abs(lat) > 0.5 || Math.abs(lon) > 0.5 ? { lat: -lat, lon, rev: 0 } : { slide: [(-Math.cos(turn) * amount) / 100, (Math.sin(turn) * amount) / 100] };
+      if (geometry.getAttribute("draw:extrusion-color") === "true") found.sides = solid(get("dr3d:extrusion-color") || get("draw:extrusion-color")) || solid(get("draw:secondary-fill-color"));
+      if (!found.sides) delete found.sides;
+    }
+    return found;
+  }
+
   function lookOf(shape, book, size) {
     const [geometry] = named(shape, "enhanced-geometry");
     const plain = { frame: "rect", rect: "rect", ellipse: "ellipse", circle: "ellipse", caption: "rect", line: "line", measure: "line" }[shape.localName];
@@ -540,6 +595,7 @@
     const flag = (name) => geometry?.getAttribute(name) === "true";
     const [x1, y1, x2, y2] = ["x1", "y1", "x2", "y2"].map((name) => emu(shape.getAttribute(`svg:${name}`)));
     const gradient = get("draw:fill") === "gradient" ? gradientOf(book.drawn("gradient", get("draw:fill-gradient-name"))) : null;
+    const dress = dressOf(get, book);
     const width = emu(get("svg:stroke-width")) / 9525 || 1;
     const line = (get("draw:stroke") || own) === "none" ? "" : solid(get("svg:stroke-color")) || "#3465a4";
     const ends = ["start", "end"].map((side) => endOf(get(`draw:marker-${side}`), emu(get(`draw:marker-${side}-width`)), width));
@@ -547,7 +603,7 @@
     return {
       kind, ...(path ? { path } : {}),
       fill: connected ? "" : gradient ? gradient.stops[0].color : (get("draw:fill") || own) === "solid" ? solid(get("draw:fill-color")) || (own === "solid" ? "#729fcf" : "") : "",
-      ...(gradient ? { gradient } : {}), opacity: percent(get("draw:opacity")), line, width, dashed: get("draw:stroke") === "dash",
+      ...(gradient ? { gradient } : {}), ...(connected ? {} : dress), ...effectsOf(get, geometry), opacity: percent(get("draw:opacity")), line, width, dashed: get("draw:stroke") === "dash",
       ...(ends[0] ? { start: ends[0] } : {}), ...(ends[1] ? { end: ends[1] } : {}),
       flipH: kind === "line" ? x2 < x1 : flag("draw:mirror-horizontal"), flipV: kind === "line" ? y2 < y1 : flag("draw:mirror-vertical"),
     };
@@ -604,9 +660,10 @@
   const pathOf = (node) => (node?.getAttribute("xlink:href") || "").replace(/^\.\/|\/$/g, "");
 
   /** The paths inside the package that the drawings of a document need. */
-  function neededPaths(content) {
+  function neededPaths(content, shared) {
     const paths = [];
     for (const node of everyNamed(content, "image")) if (pathOf(node)) paths.push(pathOf(node));
+    for (const node of [content, shared].flatMap((part) => (part ? everyNamed(part, "fill-image") : []))) if (pathOf(node)) paths.push(pathOf(node));
     for (const node of everyNamed(content, "object")) if (pathOf(node)) paths.push(`${pathOf(node)}/content.xml`);
     return paths;
   }
@@ -618,6 +675,7 @@
   function objectsOf(tables, files, parse, book) {
     const { property } = book;
     const pictures = [];
+    book.picture = (path) => (path ? picture(path) : null);
     const known = new Map();
     const picture = (path) => {
       if (!known.has(path)) {
@@ -665,9 +723,25 @@
       else {
         const look = lookOf(shape, book, size);
         const middle = property("graphic", shape.getAttribute("draw:style-name"), "draw:textarea-vertical-align") === "middle";
-        const looks = { ...at, ...(look ? { shape: look } : {}) };
-        if (written) found.items.push({ type: "text", ...looks, ...written, ...(middle ? { middle } : {}) });
-        else if (look && !object && (look.fill || look.line)) found.items.push({ type: "shape", ...looks });
+        if (look?.view && at.turn) look.view.turn = at.turn;
+        const sides = named(shape, "p").map((node) => property("paragraph", node.getAttribute("text:style-name"), "fo:text-align")).filter(Boolean);
+        const center = (sides[0] || property("graphic", shape.getAttribute("draw:style-name"), "fo:text-align")) === "center";
+        const looks = { ...at, ...(look ? { shape: look } : {}), ...(center ? { center } : {}) };
+        const bent = written && look?.path && named(shape, "enhanced-geometry")[0]?.getAttribute("draw:text-path") === "true";
+        if (bent) {
+          const { fill, gradient, line, width, opacity, shadow, path } = look;
+          const [first] = named(shape, "p").flatMap((node) => [node, ...everyNamed(node, "span")]).map((node) => node.getAttribute("text:style-name")).filter(Boolean)
+            .map((style) => property("text", style, "fo:font-family") || property("text", style, "style:font-name")).filter(Boolean);
+          const family = first || property("text", shape.getAttribute("draw:text-style-name"), "fo:font-family");
+          found.items.push({
+            type: "text", ...at, ...written,
+            bend: {
+              path, color: fill || "none", sized: named(shape, "enhanced-geometry")[0].getAttribute("draw:text-path-scale") === "shape", opacity, ...(family ? { family: family.replace(/^['"]|['"]$/g, "") } : {}), ...(gradient ? { gradient } : {}),
+              ...(line ? { stroke: { color: line, width } } : {}), ...(shadow ? { shadow } : {}),
+            },
+          });
+        } else if (written) found.items.push({ type: "text", ...looks, ...written, ...(middle ? { middle } : {}) });
+        else if (look && !object && (look.fill || look.hatch || look.picture || look.line)) found.items.push({ type: "shape", ...looks });
         else found.plain += 1;
       }
     }

@@ -62,6 +62,9 @@
       position.toColOff = anchorNumber(to, "colOff");
       return position;
     }
+    // Without a cell the place counts from the corner of the sheet.
+    const corner = from ? null : child(anchor, "pos");
+    if (corner) Object.assign(position, { colOff: Number(corner.getAttribute("x")) || 0, rowOff: Number(corner.getAttribute("y")) || 0 });
     const extent = tags(anchor, XDR, "ext")[0];
     if (extent) {
       position.extCx = Number(extent.getAttribute("cx")) || 0;
@@ -145,15 +148,26 @@
   /** What legacy formats hold, see xls-objects.js and ods-objects.js. */
   function legacyItems(workbook, drawings, urls, imageUrls) {
     let plain = drawings.plain || 0;
+    const urlOf = (picture) => {
+      const { data, type } = workbook.pictures?.[picture] || {};
+      return { data, url: data ? pictureUrl(data, type === "bmp" ? "dib" : type, `picture:${picture}`, urls, imageUrls) : "" };
+    };
     const items = drawings.items.flatMap(({ picture, chart, ...item }) => {
+      const filled = item.shape?.picture;
+      if (filled) {
+        const { index, tiled, tile, ...rest } = filled;
+        const { data, url } = urlOf(index);
+        const size = tiled && data ? { ...pictureSize(data), ...tile } : null;
+        const { picture: _, ...shape } = item.shape;
+        item.shape = url ? { ...shape, picture: { ...rest, url, ...(size?.w && size.h ? { tile: size } : {}) } } : shape;
+      }
       if (item.type === "chart") {
         const name = item.name || chart?.title || "Chart";
         const drawn = chart?.plots.length ? chartData(workbook, chart) : null;
         return [{ ...item, name, ...(drawn ? { chartData: drawn } : {}) }];
       }
       if (item.type !== "image") return [item];
-      const { data, type } = workbook.pictures?.[picture] || {};
-      const url = data ? pictureUrl(data, type === "bmp" ? "dib" : type, `picture:${picture}`, urls, imageUrls) : "";
+      const { url } = urlOf(picture);
       if (url) return [{ ...item, url, name: item.name || "Image" }];
       plain += 1;
       return [];
@@ -411,7 +425,7 @@
       const entry = child(scheme, SCHEME[name] || name);
       return child(entry, "srgbClr")?.getAttribute("val") || child(entry, "sysClr")?.getAttribute("lastClr") || "";
     };
-    return { color, fills: listed("fillStyleLst"), lines: listed("lnStyleLst") };
+    return { color, fills: listed("fillStyleLst"), lines: listed("lnStyleLst"), effects: listed("effectStyleLst") };
   }
 
   const PRESET_COLORS = { black: "000000", white: "ffffff", red: "ff0000", green: "008000", blue: "0000ff", yellow: "ffff00", gray: "808080", orange: "ffa500" };
@@ -456,9 +470,82 @@
     return { color: `#${parts.map((part) => Math.round(Math.max(0, Math.min(1, part)) * 255).toString(16).padStart(2, "0")).join("")}`, opacity };
   }
 
-  /** A fill as { color, opacity, gradient }, or null for a kind that is not drawn. */
-  function fillOf(node, theme, own) {
+  const FILLS = /^(noFill|solidFill|gradFill|blipFill|pattFill|grpFill)$/;
+  const pixels = (node, name) => (Number(node?.getAttribute(name)) || 0) / 9525;
+  const share = (node, name, usual = 0) => (node?.hasAttribute(name) ? Number(node.getAttribute(name)) / 100000 || 0 : usual);
+
+  /** The size in pixels that a picture has by itself, from its first bytes, or null. */
+  function pictureSize(data) {
+    if (!data || data.length < 30) return null;
+    const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+    const size = (w, h, dotsX = 96, dotsY = dotsX) => {
+      const [across, down] = [dotsX, dotsY].map((dots) => (dots >= 20 && dots <= 5000 ? 96 / dots : 1));
+      return w > 0 && h > 0 ? { w: w * across, h: h * down } : null;
+    };
+    if (view.getUint32(0) === 0x89504e47) {
+      let dots = 96;
+      for (let at = 8; at + 12 <= data.length;) {
+        const [length, kind] = [view.getUint32(at), view.getUint32(at + 4)];
+        if (kind === 0x70485973 && at + 17 <= data.length && data[at + 16] === 1) dots = view.getUint32(at + 8) * 0.0254;
+        if (kind === 0x49444154) break;
+        at += length + 12;
+      }
+      return size(view.getUint32(16), view.getUint32(20), dots);
+    }
+    if (view.getUint16(0) === 0xffd8) {
+      let dots = 96;
+      for (let at = 2; at + 9 < data.length && data[at] === 0xff;) {
+        const [kind, length] = [data[at + 1], view.getUint16(at + 2)];
+        if (kind === 0xe0 && length >= 16 && data[at + 11]) dots = view.getUint16(at + 12) * (data[at + 11] === 2 ? 2.54 : 1);
+        if (kind >= 0xc0 && kind <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(kind)) return size(view.getUint16(at + 7), view.getUint16(at + 5), dots);
+        at += length + 2;
+      }
+      return null;
+    }
+    if (view.getUint32(0) === 0x47494638) return size(view.getUint16(6, true), view.getUint16(8, true));
+    // A bitmap, with its file header or without.
+    const header = view.getUint16(0) === 0x424d ? 14 : 0;
+    if (view.getUint32(header, true) === 40) return size(view.getInt32(header + 4, true), Math.abs(view.getInt32(header + 8, true)), view.getInt32(header + 24, true) * 0.0254 || 96);
+    return null;
+  }
+
+  /** A picture as a fill, in the form that shape-effects.js takes, or null. */
+  function pictureFill(node, pictureOf) {
+    const blip = child(node, "blip");
+    const found = blip && pictureOf?.(blip);
+    if (!found?.url) return null;
+    const alpha = child(blip, "alphaModFix");
+    const picture = { url: found.url, ...(alpha ? { opacity: share(alpha, "amt", 1) } : {}) };
+    const tile = child(node, "tile");
+    if (tile && found.size) {
+      return {
+        ...picture, tile: { w: found.size.w * share(tile, "sx", 1), h: found.size.h * share(tile, "sy", 1) },
+        x: pixels(tile, "tx"), y: pixels(tile, "ty"), corner: tile.getAttribute("algn") || "tl",
+      };
+    }
+    const area = child(child(node, "stretch"), "fillRect");
+    const edges = ["l", "t", "r", "b"].map((side) => share(area, side));
+    return { ...picture, ...(edges.some(Boolean) ? { edges } : {}) };
+  }
+
+  /** A fill as { color, opacity, gradient, pattern, picture }, or null for a kind that is not drawn. */
+  function fillOf(node, theme, own, pictureOf) {
     if (local(node) === "solidFill") return drawnColor(node, theme, own);
+    if (local(node) === "pattFill") {
+      const [front, back] = ["fgClr", "bgClr"].map((name) => drawnColor(child(node, name), theme, own));
+      return { color: back.color || "#ffffff", opacity: 1, pattern: { kind: node.getAttribute("prst") || "pct50", front: front.color || "#000000", back: back.opacity ? back.color || "#ffffff" : "" } };
+    }
+    if (local(node) === "blipFill") {
+      const picture = pictureFill(node, pictureOf);
+      return picture && { color: "", opacity: 1, picture };
+    }
+    if (local(node) === "grpFill") {
+      let group = node.parentNode;
+      while (group && local(group) !== "grpSp") group = group.parentNode;
+      const parts = child(group, "grpSpPr");
+      const fill = kidsOf(parts).find((item) => FILLS.test(local(item)));
+      return fill && fill !== node ? fillOf(fill, theme, own, pictureOf) : null;
+    }
     if (local(node) !== "gradFill") return null;
     const stops = tags(node, DRAWING, "gs").map((stop) => ({ at: Number(stop.getAttribute("pos")) / 100000 || 0, ...drawnColor(stop, theme, own) }))
       .filter((stop) => stop.color).sort((a, b) => a.at - b.at);
@@ -491,8 +578,71 @@
 
   const SIZES = { sm: 2, med: 3, lg: 5 };
 
+  // The turns that the named cameras stand for: { lat, lon, rev } in degrees.
+  const CAMERAS = Object.fromEntries((
+    "isometricTopUp 324.6 314.7 60.2 isometricTopDown 324.6 45.3 299.8 isometricBottomUp 35.4 45.3 60.2 isometricBottomDown 35.4 314.7 299.8 isometricLeftUp 325 45 0 isometricLeftDown 35 45 0 " +
+    "isometricRightUp 35 315 0 isometricRightDown 325 315 0 isometricOffAxis1Left 18 64 0 isometricOffAxis1Right 18 334 0 isometricOffAxis1Top 301.3 306.5 57.6 " +
+    "isometricOffAxis2Left 18 26 0 isometricOffAxis2Right 18 296 0 isometricOffAxis2Top 301.3 53.5 302.4 perspectiveLeft 0 20 0 perspectiveRight 0 340 0 " +
+    "perspectiveAbove 340 0 0 perspectiveBelow 20 0 0 perspectiveContrastingLeftFacing 10.4 43.9 356.4 perspectiveContrastingRightFacing 10.4 316.1 3.6 " +
+    "perspectiveHeroicLeftFacing 8.1 14.5 357.1 perspectiveHeroicRightFacing 8.1 345.5 2.9 perspectiveHeroicExtremeLeftFacing 8.1 34.5 357.1 " +
+    "perspectiveHeroicExtremeRightFacing 8.1 325.5 2.9 perspectiveRelaxed 309.6 0 0 perspectiveRelaxedModerately 324.8 0 0"
+  ).match(/\w+( [\d.]+){3}/g).map((line) => line.split(" ")).map(([name, lat, lon, rev]) => [name, { lat: Number(lat), lon: Number(lon), rev: Number(rev) }]));
+
+  /** The way back in a picture taken from a corner, as in obliqueTopLeft. */
+  function slideOf(camera) {
+    const [, , down = "", across = ""] = /^(legacyO|o)blique(Top|Bottom)?(Left|Right)?/.exec(camera) || [];
+    const way = [{ Left: -1, Right: 1 }[across] || 0, { Top: -1, Bottom: 1 }[down] || 0];
+    return way.some(Boolean) ? way.map((value) => value * (way[0] && way[1] ? 0.354 : 0.5)) : null;
+  }
+
+  /** The effects of a shape, of its style, or of words. A shape that is turned may keep its shadow on the same side. */
+  function effectsOf(holders, theme, own, turn = 0) {
+    const first = (name) => holders.map((holder) => child(holder, name)).find(Boolean);
+    const list = first("effectLst");
+    const ink = (node) => {
+      const { color, opacity } = drawnColor(node, theme, own);
+      return { color: color || "#000000", opacity };
+    };
+    const away = (node) => {
+      const angle = (((Number(node.getAttribute("dir")) || 0) / 60000 - (["0", "false"].includes(node.getAttribute("rotWithShape")) ? turn : 0)) * Math.PI) / 180;
+      const distance = pixels(node, "dist");
+      return { dx: Math.cos(angle) * distance, dy: Math.sin(angle) * distance };
+    };
+    const found = {};
+    const [shadow, inner, glow, soft, mirror] = ["outerShdw", "innerShdw", "glow", "softEdge", "reflection"].map((name) => child(list, name));
+    const outer = shadow || child(list, "prstShdw");
+    if (outer) {
+      found.shadow = {
+        ...ink(outer), ...away(outer), blur: pixels(outer, "blurRad"), sx: share(outer, "sx", 1), sy: share(outer, "sy", 1),
+        kx: (Number(outer.getAttribute("kx")) || 0) / 60000, corner: outer.getAttribute("algn") || "b",
+      };
+    }
+    if (inner) found.inner = { ...ink(inner), ...away(inner), blur: pixels(inner, "blurRad") };
+    if (glow) found.glow = { ...ink(glow), radius: pixels(glow, "rad") };
+    if (soft) found.soft = pixels(soft, "rad");
+    if (mirror) found.reflection = { start: share(mirror, "stA", 1), end: share(mirror, "endA"), reach: share(mirror, "endPos", 1), gap: pixels(mirror, "dist"), blur: pixels(mirror, "blurRad") };
+    const solid = first("sp3d");
+    const bevel = child(solid, "bevelT");
+    if (bevel) found.bevel = { w: Number(bevel.getAttribute("w") || 76200) / 9525, h: Number(bevel.getAttribute("h") || 76200) / 9525 };
+    const camera = child(first("scene3d"), "camera");
+    const turned = child(camera, "rot");
+    const name = camera?.getAttribute("prst") || "";
+    const view = turned ? Object.fromEntries(["lat", "lon", "rev"].map((key) => [key, (Number(turned.getAttribute(key)) || 0) / 60000])) : CAMERAS[name];
+    const slide = slideOf(name);
+    if (slide || (view && Object.values(view).some((value) => value % 360))) {
+      found.view = slide ? { slide } : view;
+      const depth = pixels(solid, "extrusionH");
+      if (depth > 0) {
+        found.depth = depth;
+        const sides = drawnColor(child(solid, "extrusionClr"), theme).color;
+        if (sides) found.sides = sides;
+      }
+    }
+    return found;
+  }
+
   /** How a shape looks, for shape-view.js, or null when its form is not known. */
-  function shapeLook(shape, theme) {
+  function shapeLook(shape, theme, pictureOf) {
     const own = child(shape, "spPr");
     const form = child(own, "prstGeom");
     const kind = form?.getAttribute("prst") || "";
@@ -505,9 +655,9 @@
       return number ? { node: list[number - 1], color: drawnColor(reference, theme).color } : { color: "" };
     };
     const [fills, lines] = [usual("fillRef", theme.fills), usual("lnRef", theme.lines)];
-    const filled = kidsOf(own).find((node) => /^(noFill|solidFill|gradFill|blipFill|pattFill|grpFill)$/.test(local(node)));
+    const filled = kidsOf(own).find((node) => FILLS.test(local(node)));
     const none = { color: "", opacity: 1 };
-    const fill = (filled ? (local(filled) === "pattFill" ? drawnColor(child(filled, "bgClr"), theme) : fillOf(filled, theme))
+    const fill = (filled ? fillOf(filled, theme, "", pictureOf)
       : (fills.node && fillOf(fills.node, theme, fills.color)) || (fills.color && { color: fills.color, opacity: 1 })) || none;
     const outline = child(own, "ln");
     const stroke = [outline, lines.node].map((node) => kidsOf(node).find((item) => /^(noFill|solidFill|gradFill)$/.test(local(item)))).find(Boolean);
@@ -523,9 +673,11 @@
     const frame = child(own, "xfrm");
     const flag = (name) => ["1", "true"].includes(frame?.getAttribute(name));
     const width = Number(outline?.getAttribute("w") || lines.node?.getAttribute("w")) || 9525;
+    const effects = usual("effectRef", theme.effects);
     return {
       kind, ...(path ? { path } : {}), ...(Object.keys(adjust).length ? { adjust } : {}),
-      fill: fill.color, opacity: fill.opacity, ...(fill.gradient ? { gradient: fill.gradient } : {}),
+      fill: fill.color, opacity: fill.opacity, ...Object.fromEntries(["gradient", "pattern", "picture"].filter((name) => fill[name]).map((name) => [name, fill[name]])),
+      ...effectsOf([own, effects.node], theme, effects.color, turnOf(shape).turn),
       line, width: width / 9525, dashed: !["", "solid"].includes(child(outline, "prstDash")?.getAttribute("val") || ""),
       ...(start ? { start } : {}), ...(finish ? { end: finish } : {}), flipH: flag("flipH"), flipV: flag("flipV"),
     };
@@ -537,9 +689,20 @@
     return turn % 360 ? { turn: ((turn % 360) + 360) % 360 } : {};
   }
 
-  /** Whether the text of a shape is in the middle. */
+  /** The shadow and the glow of a picture. */
+  function pictureEffects(picture, theme) {
+    const style = Number(child(child(picture, "style"), "effectRef")?.getAttribute("idx"));
+    const { shadow, glow } = effectsOf([child(picture, "spPr"), theme.effects[style - 1]], theme, "", turnOf(picture).turn);
+    return { ...(shadow ? { shadow } : {}), ...(glow ? { glow } : {}) };
+  }
+
+  /** Whether the text of a shape is in the middle, and the form it is bent to. */
   function textPlace(shape) {
+    const form = child(tags(shape, DRAWING, "bodyPr")[0], "prstTxWarp");
+    const name = form?.getAttribute("prst") || "";
+    const settings = Object.fromEntries(kidsOf(child(form, "avLst")).map((node) => [node.getAttribute("name"), Number(/^val (-?\d+)/.exec(node.getAttribute("fmla") || "")?.[1])]));
     return {
+      ...(window.WordArt.known(name) ? { bend: { name, settings } } : {}),
       ...(tags(shape, DRAWING, "bodyPr")[0]?.getAttribute("anchor") === "ctr" ? { middle: true } : {}),
       ...(tags(shape, DRAWING, "pPr")[0]?.getAttribute("algn") === "ctr" ? { center: true } : {}),
     };
@@ -556,12 +719,21 @@
       const add = (text, props) => {
         if (!text) return;
         const size = Number(props?.getAttribute?.("sz"));
-        const color = drawnColor(child(props, "solidFill"), theme).color || usual;
+        const fill = kidsOf(props).find((node) => /^(solidFill|gradFill)$/.test(local(node)));
+        const { gradient, ...ink } = (fill && fillOf(fill, theme)) || {};
+        const color = ink.color || usual;
+        const outline = child(props, "ln");
+        const stroke = drawnColor(child(outline, "solidFill"), theme).color;
+        const { shadow, glow } = props?.getAttribute ? effectsOf([props], theme) : {};
+        const family = child(props, "latin")?.getAttribute("typeface") || "";
         runs.push({
           text,
           size: Number.isFinite(size) && size > 0 ? size / 100 : 0,
           bold: props?.getAttribute?.("b") === "1",
           color,
+          ...(props?.getAttribute?.("i") === "1" ? { italic: true } : {}), ...(family && !family.startsWith("+") ? { family } : {}),
+          ...(gradient ? { gradient } : {}), ...(stroke ? { stroke: { color: stroke, width: Math.max(0.5, pixels(outline, "w")) } } : {}),
+          ...(shadow ? { shadow } : {}), ...(glow ? { glow } : {}),
         });
       };
       if (pieces.length) {
@@ -607,20 +779,25 @@
           const position = { ...anchorPosition(anchor), ...(tags(anchor, XDR, "to").length && !tags(anchor, XDR, "grpSp").length ? { covers: true } : {}) };
           sheets[index].maxRow = Math.max(sheets[index].maxRow, position.row, position.toRow ?? -1);
           sheets[index].maxCol = Math.max(sheets[index].maxCol, position.col, position.toCol ?? -1);
+          const pictureOf = (blip) => {
+            const path = drawingRels.get(blip.getAttributeNS(REL, "embed"))?.path;
+            const data = files[path]?.content;
+            return { url: imageUrl(files, path, urls, imageUrls), size: typeof data === "string" ? null : pictureSize(data) };
+          };
           for (const picture of drawnOf(anchor, "pic")) {
             const embed = picture.getElementsByTagNameNS(DRAWING, "blip")[0]?.getAttributeNS(REL, "embed");
             const url = imageUrl(files, drawingRels.get(embed)?.path, urls, imageUrls);
             if (!url) continue;
             const name = picture.getElementsByTagNameNS(XDR, "cNvPr")[0]?.getAttribute("name") || "Image";
-            sheets[index].items.push({ type: "image", url, name, ...position, ...cropOf(picture), ...turnOf(picture), ...placeInGroup(picture) });
+            sheets[index].items.push({ type: "image", url, name, ...position, ...cropOf(picture), ...turnOf(picture), ...placeInGroup(picture), ...pictureEffects(picture, theme) });
           }
           for (const shape of [...drawnOf(anchor, "sp"), ...drawnOf(anchor, "cxnSp")]) {
             const shaped = shapeRuns(shape, theme);
-            const look = shapeLook(shape, theme);
+            const look = shapeLook(shape, theme, pictureOf);
             const placed = { ...(look ? { shape: look } : {}), ...position, ...turnOf(shape), ...placeInGroup(shape) };
             if (shaped.text) sheets[index].items.push({ type: "text", ...shaped, ...textPlace(shape), ...placed });
             else if (!look) sheets[index].plainShapes++;
-            else if (look.fill || look.line) sheets[index].items.push({ type: "shape", ...placed });
+            else if (look.fill || look.picture || look.line) sheets[index].items.push({ type: "shape", ...placed });
           }
           for (const frame of drawnOf(anchor, "graphicFrame")) {
             const chartId = frame.getElementsByTagNameNS(CHART, "chart")[0]?.getAttributeNS(REL, "id");

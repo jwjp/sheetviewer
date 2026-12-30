@@ -74,7 +74,9 @@
   }
 
   // The points and the steps of a freeform.
-  const LISTS = new Set([0x145, 0x146]);
+  const LISTS = new Set([0xc0, 0xc5, 0x145, 0x146, 0x197]);
+
+  const ARRAYS = new Set([0x145, 0x146, 0x151, 0x155, 0x156, 0x157, 0x197]);
 
   function readProperties(view, start, end, count) {
     const values = new Map();
@@ -87,8 +89,13 @@
     for (let index = 0; index < count && from < end; index += 1) {
       const at = start + index * 6;
       if (!(view.getUint16(at, true) & 0x8000)) continue;
-      const size = view.getUint32(at + 2, true);
+      let size = view.getUint32(at + 2, true);
       const id = view.getUint16(at, true) & 0x3fff;
+      // Some programs leave the six bytes before the items of a list out of its size.
+      if (ARRAYS.has(id) && size && from + 6 <= end) {
+        const each = view.getUint16(from + 4, true);
+        if (view.getUint16(from, true) * (each === 0xfff0 ? 4 : each) === size) size += 6;
+      }
       if (LISTS.has(id) && from + size <= end) values.set(`list ${id}`, new DataView(view.buffer, view.byteOffset + from, size));
       from += size;
     }
@@ -113,7 +120,7 @@
             if (part === 0xf009 && last - at >= 16) area = [0, 4, 8, 12].map((step) => view.getInt32(at + step, true));
             else if (part === 0xf00a && last - at >= 8) {
               const flags = view.getUint32(at + 4, true);
-              Object.assign(shape, { deleted: Boolean(flags & 8), kind: ShapeView.NUMBERS[count] || "", flipH: Boolean(flags & 0x40), flipV: Boolean(flags & 0x80) });
+              Object.assign(shape, { number: count, deleted: Boolean(flags & 8), kind: ShapeView.NUMBERS[count] || "", flipH: Boolean(flags & 0x40), flipV: Boolean(flags & 0x80) });
             }
             else if (part === 0xf00b || part === 0xf122) for (const [id, value] of readProperties(view, at, last, count)) shape.properties.set(id, value);
             else if (part === 0xf010 && last - at >= 18) {
@@ -198,20 +205,108 @@
       while (next < values.length) take(form === 2 || form === 3 ? "C" : "L", form === 2 || form === 3 ? 3 : 1);
       if (form === 1 || form === 3) commands.push(["Z"]);
     }
-    const [w, h] = [right - left, bottom - top];
+    // Without an area of its own the path counts from 0 to its farthest points.
+    const [w, h] = [right - left, bottom - top].map((length, axis) => length || Math.max(...values.slice(0, 50000).map((point) => point[axis])));
     return commands.length > 1 && w > 0 && h > 0 ? { paths: [{ x: left, y: top, w, h, fill: "norm", stroke: true, commands }] } : null;
   }
 
   const ENDS = [null, "triangle", "stealth", "diamond", "oval", "arrow"];
 
   /** How a shape looks, for shape-view.js, or null when its form is not known. */
-  function lookOf({ kind, flipH, flipV, properties }, { colorOf = () => null }) {
+  /** The colors of a gradient that has more than two. */
+  function shadesOf(list, inkOf) {
+    if (!list || list.byteLength < 6) return [];
+    const count = Math.min(100, list.getUint16(0, true), Math.floor((list.byteLength - 6) / 8));
+    return Array.from({ length: count }, (_, index) => ({ at: list.getInt32(10 + index * 8, true) / 65536, color: inkOf(list.getUint32(6 + index * 8, true), "") }))
+      .filter((stop) => stop.color);
+  }
+
+  /** The rows of a pattern, which such files keep as a small picture, as text for shape-effects.js, or "". */
+  function dotsOf(picture) {
+    const { type, data } = picture || {};
+    if (type !== "dib" && type !== "bmp") return "";
+    const view = viewOf(data);
+    if (data.length < 80 || view.getUint32(0, true) !== 40 || view.getUint32(4, true) !== 8 || Math.abs(view.getInt32(8, true)) !== 8 || view.getUint16(14, true) !== 1) return "";
+    const light = (at) => data[at] + data[at + 1] + data[at + 2];
+    // The dark dots take the first color.
+    const turned = light(40) < light(44);
+    const rows = Array.from({ length: 8 }, (_, row) => data[48 + row * 4] ^ (turned ? 255 : 0));
+    return (view.getInt32(8, true) > 0 ? rows.reverse() : rows).map((row) => row.toString(16).padStart(2, "0")).join("");
+  }
+
+  /** A pattern or a picture as the fill of a shape. */
+  function dressOf(properties, filling, front, back, pictures) {
+    const index = (properties.get(0x186) || 0) - 1;
+    if (![1, 2, 3].includes(filling) || !pictures[index]) return {};
+    const dots = filling === 1 ? dotsOf(pictures[index]) : "";
+    if (dots) return { pattern: { dots, front, back } };
+    const [w, h] = [0x189, 0x18a].map((id) => (properties.get(id) || 0) / 9525);
+    const opacity = properties.has(0x182) ? properties.get(0x182) / 65536 : 1;
+    return { picture: { index, ...(opacity < 1 ? { opacity } : {}), ...(filling !== 3 ? { tiled: true, ...(w >= 1 && h >= 1 ? { tile: { w, h } } : {}) } : {}) } };
+  }
+
+  /** The shadow and the depth of a shape. */
+  function effectsOf(properties, color, off) {
+    const on = (id, bit) => {
+      const flags = properties.get(id) || 0;
+      return Boolean(flags & (bit << 16)) && Boolean(flags & bit);
+    };
+    const signed = (id, usual) => (properties.has(id) ? properties.get(id) | 0 : usual);
+    const found = {};
+    if (on(0x23f, 2)) {
+      const kind = properties.get(0x200) || 0;
+      found.shadow = {
+        color: color(0x201, "#808080"), opacity: properties.has(0x204) ? properties.get(0x204) / 65536 : 1,
+        dx: signed(0x205, 25400) / 9525, dy: signed(0x206, 25400) / 9525, blur: signed(0x21c, 0) / 9525,
+      };
+      // Shadows that lie on the ground are leaned and squeezed.
+      if (kind === 2) {
+        const [across, lean, down] = [[0x243, 65536], [0x244, 0], [0x246, 65536]].map(([id, usual]) => signed(id, usual) / 65536);
+        const [x, y] = [0x210, 0x211].map((id) => signed(id, 0) / 65536);
+        Object.assign(found.shadow, {
+          sx: across, sy: down, kx: (Math.atan(lean) / Math.PI) * 180, corner: `${y < -0.25 ? "t" : y > 0.25 ? "b" : ""}${x < -0.25 ? "l" : x > 0.25 ? "r" : ""}` || "ctr",
+        });
+      }
+    }
+    if (on(0x2bf, 8)) {
+      const angles = [0x2c1, 0x2c0].map((id) => signed(id, 0) / 65536);
+      found.depth = Math.min(400, (signed(0x284, 0) + signed(0x285, 457200)) / 9525);
+      if (angles.some((angle) => Math.abs(angle) > 0.5)) found.view = { lat: -angles[0], lon: angles[1], rev: 0 };
+      else {
+        const [angle, amount] = [(signed(0x2d0, -135 * 65536) / 65536 / 180) * Math.PI, signed(0x2d1, 50) / 100];
+        found.view = { slide: [-Math.cos(angle) * amount, Math.sin(angle) * amount] };
+      }
+      if (on(0x2bf, 2)) found.sides = color(0x287, "");
+    }
+    return found;
+  }
+
+  /** The words of a WordArt shape as an item with a text, or null. */
+  function wordsOf(shape, look) {
+    const read = (id) => {
+      const list = shape.properties.get(`list ${id}`);
+      return list ? new TextDecoder("utf-16le").decode(new Uint8Array(list.buffer, list.byteOffset, list.byteLength)).replace(/\0[^]*$/, "") : "";
+    };
+    const text = read(0xc0).replace(/\r\n?/g, "\n").trim();
+    if (!text || !(shape.number >= 136 && shape.number <= 175)) return null;
+    const flags = shape.properties.get(0xff) || 0;
+    const { fill, gradient, line, width, opacity, shadow } = look || {};
+    const old = [0x147, 0x148].map((id) => (shape.properties.has(id) ? shape.properties.get(id) | 0 : null));
+    return {
+      text, runs: [{ text, size: (shape.properties.get(0xc3) ?? 36 * 65536) / 65536, bold: Boolean(flags & 0x20), color: fill || "#000000" }],
+      bend: {
+        number: shape.number, old, ...(flags & 0x10 ? { italic: true } : {}), family: read(0xc5), ...(gradient ? { gradient } : {}),
+        color: fill || "none", opacity: opacity ?? 1, ...(line ? { stroke: { color: line, width: width || 1 } } : {}), ...(shadow ? { shadow } : {}),
+      },
+    };
+  }
+
+  function lookOf({ kind, flipH, flipV, properties }, { colorOf = () => null }, pictures = []) {
     const path = pathOf(properties);
     if (!kind && !path) return null;
     const rgb = (value) => `#${value.map((part) => Math.round(part).toString(16).padStart(2, "0")).join("")}`;
-    const color = (id, usual) => {
-      if (!properties.has(id)) return usual;
-      const value = properties.get(id);
+    const color = (id, usual) => (properties.has(id) ? inkOf(properties.get(id), usual, id) : usual);
+    const inkOf = (value, usual, id) => {
       if (value >>> 24 === 8) return colorOf(value & 0xffff) || usual;
       if (!(value >>> 24 & 0x10)) return rgb([0, 8, 16].map((shift) => (value >>> shift) & 255));
       // The color of the fill or the line, made darker or lighter.
@@ -238,6 +333,8 @@
       const at = (first, second) => [{ at: 0, color: first }, { at: 1, color: second }];
       const stops = Math.abs(focus) >= 0.75 ? at(back, front) : Math.abs(focus) <= 0.25 ? at(front, back)
         : [{ at: 0, color: focus > 0 ? front : back }, { at: 0.5, color: focus > 0 ? back : front }, { at: 1, color: focus > 0 ? front : back }];
+      const listed = shadesOf(properties.get(`list ${0x197}`), inkOf);
+      if (listed.length > 1) stops.splice(0, stops.length, ...(focus < 0 ? listed.map((stop) => ({ ...stop, at: 1 - stop.at })).reverse() : listed));
       // The first color starts at the bottom, or at the edges of a gradient around the middle.
       gradient = radial ? { radial, stops: stops.map((stop) => ({ ...stop, at: 1 - stop.at })).reverse() } : { stops, angle: 270 - angle };
     }
@@ -250,8 +347,8 @@
     while (old.length && old.at(-1) == null) old.pop();
     return {
       kind, ...(path ? { path } : { old }), flipH, flipV,
-      // Patterns and pictures are drawn as the color behind them.
       fill: off(0x1bf, 0x10) ? "" : [1, 2, 3].includes(filling) ? back : front, ...(gradient ? { gradient } : {}),
+      ...(off(0x1bf, 0x10) ? {} : dressOf(properties, filling, front, back, pictures)), ...effectsOf(properties, color, off),
       opacity: properties.has(0x182) ? properties.get(0x182) / 65536 : 1, dashed: (properties.get(0x1ce) || 0) > 0,
       line: off(0x1ff, 0x8) ? "" : color(0x1c0, "#000000"), width: (properties.get(0x1cb) ?? 9525) / 9525,
       ...(start ? { start } : {}), ...(finish ? { end: finish } : {}),
@@ -453,7 +550,7 @@
         objects.push(object);
         continues = "drawing";
       } else if (op === 0x01b6 && length >= 14) {
-        text = { end: size, value: "", left: view.getUint16(at + 10, true), runs: view.getUint16(at + 12, true), fonts: [] };
+        text = { end: size, center: ((view.getUint16(at, true) >> 1) & 7) === 2, middle: ((view.getUint16(at, true) >> 4) & 7) === 2, value: "", left: view.getUint16(at + 10, true), runs: view.getUint16(at + 12, true), fonts: [] };
         objects.push({ text, end: size });
         continues = "text";
       } else if (op === 0x003c && continues) {
@@ -485,10 +582,15 @@
           if (pictures[picture - 1]) items.push({ type: "image", ...place, ...(crop ? { crop } : {}), ...turnOf(shape.properties), picture: picture - 1 });
           else plain += 1;
         } else {
-          const look = lookOf(shape, context);
+          const words = wordsOf(shape, lookOf({ ...shape, kind: "rect" }, context, pictures));
+          // Where the form is not known, words keep at least the color behind them.
+          const look = words ? null : lookOf(shape, context, pictures) || (written?.value.trim() ? lookOf({ ...shape, kind: "rect" }, context, pictures) : null);
+          const { turn } = turnOf(shape.properties);
+          if (look?.view && turn) look.view.turn = turn;
           const looks = { ...place, ...turnOf(shape.properties), ...(look ? { shape: look } : {}) };
-          if (written?.value.trim()) items.push({ type: "text", ...looks, ...runsOf(written, context) });
-          else if (look && (kind == null || kind < 0x0b || kind === 0x1e) && (look.fill || look.line)) items.push({ type: "shape", ...looks });
+          if (words) items.push({ type: "text", ...looks, ...words });
+          else if (written?.value.trim()) items.push({ type: "text", ...looks, ...runsOf(written, context), ...(written.center ? { center: true } : {}), ...(written.middle ? { middle: true } : {}) });
+          else if (look && (kind == null || kind < 0x0b || kind === 0x1e) && (look.fill || look.picture || look.line)) items.push({ type: "shape", ...looks });
           else plain += 1;
         }
       }

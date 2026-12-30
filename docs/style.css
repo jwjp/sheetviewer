@@ -810,6 +810,11 @@ input:focus-visible,
   overflow-wrap: anywhere;
 }
 
+/* The list shows what the words say, not how large they are. */
+.sheet-object-text span {
+  font-size: inherit !important;
+}
+
 .sheet-object-card > span {
   font-size: 12px;
   line-height: 1.5;
@@ -859,7 +864,6 @@ input:focus-visible,
   width: 100%;
   height: 100%;
   object-fit: contain;
-  background: #fff;
 }
 .has-sparkline {
   position: relative;
@@ -887,16 +891,27 @@ input:focus-visible,
   inset: 0;
   overflow: visible;
 }
+.grid-object-form {
+  position: absolute;
+}
+
+.grid-object img.grid-object-bent {
+  position: absolute;
+  max-width: none;
+  object-fit: fill;
+  background: none;
+}
+
 .grid-object-words {
   position: relative;
   height: 100%;
   box-sizing: border-box;
   padding: 4px 6px;
-  overflow: auto;
+  overflow: visible;
 }
 .grid-object-words.is-middle {
   display: grid;
-  align-content: safe center;
+  align-content: center;
 }
 .grid-object-words.is-center {
   text-align: center;
@@ -904,7 +919,7 @@ input:focus-visible,
 .grid-object-text {
   background: #ffffffcc;
   color: #24343c;
-  font-size: calc(12px * var(--grid-zoom, 1));
+  font-size: 12px;
   line-height: 1.4;
   white-space: pre-wrap;
 }

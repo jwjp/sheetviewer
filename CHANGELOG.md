@@ -4,6 +4,19 @@
 
 ## Unreleased
 
+## 0.1.38 — Shape effects, WordArt, and faster XLS files
+
+- Draw shadows, glows, soft edges, reflections, bevels, and shapes with depth in XLSX, XLSM, and XLSB files. XLS and ODS files show the effects that they can hold.
+- Fill shapes with their pattern, hatch, or picture instead of one color.
+- Draw bent WordArt in its form.
+- Show sparklines in XLSB files.
+- Open large XLS and ODS files faster. An XLS file with 720,000 cells took about 4 seconds and now takes about 1.4, and an ODS file took about 2.9 and now takes about 1.9.
+- Show the text of shapes in its real size, and let shapes and their text grow with the zoom.
+- Keep shapes that are placed apart from the cells in their place. They all lay on the first cell.
+- Draw the exact form of ODS shapes that also keep a simpler one, center their text, and stop hiding cells behind pictures with clear parts.
+- Show an empty sheet for a tab without cells, such as a macro module. The page kept the sheet before it.
+- Center the text of flat shapes, and read XLS freeforms that other programs saved.
+
 ## 0.1.37 — All shapes, exact table colors, and faster ODS files
 
 - Draw all 187 preset shapes of Office with their adjusted proportions, freeforms, arrowheads, and gradients in XLSX, XLSM, XLSB, XLS, and ODS files. Put the text of a shape where the shape leaves room for it.

@@ -1,7 +1,7 @@
 {
   "name": "sheetview",
   "private": true,
-  "version": "0.1.36",
+  "version": "0.1.37",
   "description": "Offline CSV, Excel and HanCell viewer",
   "scripts": {
     "tauri": "tauri",

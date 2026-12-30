@@ -1,87 +1,241 @@
-// Draws the common shapes of Office drawings as SVG. A shape has a kind, which is its name in
-// XLSX files, a fill and a line color or "", the width of the line in pixels, whether it is dashed, and flips.
-// Loaded as a classic script in the browser and as CommonJS from node:test.
+// Draws the shapes of Office drawings as SVG. A shape has a kind, which is the name of a preset
+// shape in XLSX files, or a path of its own; a fill and a line color or ""; and the width of the
+// line in pixels. It may also have a gradient, a dashed line, ends with arrowheads, and flips.
+// Loaded as a classic script in the browser and as CommonJS from node:test. The worker loads it
+// without shape-presets.js, since it only needs NUMBERS.
 (function (root, factory) {
-  const api = factory();
-  if (typeof module === "object" && module.exports) module.exports = api;
+  const node = typeof module === "object" && module.exports;
+  const api = factory((node ? require("./shape-presets.js") : root.ShapePresets) || {});
+  if (node) module.exports = api;
   else root.ShapeView = api;
-})(typeof globalThis !== "undefined" ? globalThis : this, function () {
+})(typeof globalThis !== "undefined" ? globalThis : this, function (ShapePresets) {
   "use strict";
 
-  // Corners as parts of the width and height.
-  const CORNERS = {
-    triangle: [[0.5, 0], [1, 1], [0, 1]], rtTriangle: [[0, 0], [1, 1], [0, 1]], diamond: [[0.5, 0], [1, 0.5], [0.5, 1], [0, 0.5]],
-    pentagon: [[0.5, 0], [1, 0.38], [0.81, 1], [0.19, 1], [0, 0.38]],
-    star5: [[0.5, 0], [0.62, 0.38], [1, 0.38], [0.69, 0.62], [0.81, 1], [0.5, 0.76], [0.19, 1], [0.31, 0.62], [0, 0.38], [0.38, 0.38]],
-  };
-  const SAME = {
-    flowChartProcess: "rect", flowChartDecision: "diamond", flowChartTerminator: "roundRect", flowChartAlternateProcess: "roundRect",
-    flowChartInputOutput: "parallelogram", flowChartPreparation: "hexagon", flowChartConnector: "ellipse", flowChartMerge: "flowChartMerge",
-    wedgeRectCallout: "rect", wedgeRoundRectCallout: "roundRect", wedgeEllipseCallout: "ellipse", textBox: "rect",
-    round1Rect: "roundRect", round2SameRect: "roundRect", line: "line", straightConnector1: "line", bentConnector2: "corner", bentConnector3: "bend",
-    curvedConnector3: "curve",
-  };
-  // How far the slope or the point of a shape goes in, as a part of its shorter side.
-  const SLOPED = new Set(["parallelogram", "trapezoid", "hexagon", "octagon", "plus", "homePlate", "chevron", "rightArrow", "leftArrow", "upArrow", "downArrow", "leftRightArrow"]);
-  const OPEN = new Set(["line", "corner", "bend", "curve"]);
+  const DEGREE = 60000;
+  const FULL = 360 * DEGREE;
+  const MAX_COMMANDS = 20000;
 
-  /** The numbers that XLS files and old ODS files have for the same shapes. */
-  const NUMBERS = {
-    1: "rect", 2: "roundRect", 3: "ellipse", 4: "diamond", 5: "triangle", 6: "rtTriangle", 7: "parallelogram", 8: "trapezoid", 9: "hexagon",
-    10: "octagon", 11: "plus", 12: "star5", 13: "rightArrow", 15: "homePlate", 20: "line", 32: "line", 33: "bentConnector2", 34: "bentConnector3",
-    38: "curvedConnector3", 55: "chevron", 56: "pentagon", 61: "rect", 62: "roundRect", 63: "ellipse", 66: "leftArrow", 67: "downArrow",
-    68: "upArrow", 69: "leftRightArrow", 109: "rect", 110: "diamond", 111: "parallelogram", 116: "roundRect", 117: "hexagon", 120: "ellipse",
-    176: "roundRect", 202: "rect",
-  };
+  /** The names of the numbers that XLS files and some ODS files have for the same shapes. */
+  const NUMBERS = Object.fromEntries((
+    "1 rect 2 roundRect 3 ellipse 4 diamond 5 triangle 6 rtTriangle 7 parallelogram 8 trapezoid 9 hexagon 10 octagon 11 plus 12 star5 " +
+    "13 rightArrow 15 homePlate 16 cube 19 arc 20 line 21 plaque 22 can 23 donut 32 straightConnector1 33 bentConnector2 34 bentConnector3 " +
+    "35 bentConnector4 36 bentConnector5 37 curvedConnector2 38 curvedConnector3 39 curvedConnector4 40 curvedConnector5 53 ribbon 54 ribbon2 " +
+    "55 chevron 56 pentagon 57 noSmoking 58 star8 59 star16 60 star32 61 wedgeRectCallout 62 wedgeRoundRectCallout 63 wedgeEllipseCallout " +
+    "64 wave 65 foldedCorner 66 leftArrow 67 downArrow 68 upArrow 69 leftRightArrow 70 upDownArrow 71 irregularSeal1 72 irregularSeal2 " +
+    "73 lightningBolt 74 heart 75 rect 76 quadArrow 77 leftArrowCallout 78 rightArrowCallout 79 upArrowCallout 80 downArrowCallout " +
+    "81 leftRightArrowCallout 82 upDownArrowCallout 83 quadArrowCallout 84 bevel 85 leftBracket 86 rightBracket 87 leftBrace 88 rightBrace " +
+    "89 leftUpArrow 90 bentUpArrow 91 bentArrow 92 star24 93 stripedRightArrow 94 notchedRightArrow 95 blockArc 96 smileyFace 97 verticalScroll " +
+    "98 horizontalScroll 99 circularArrow 101 uturnArrow 102 curvedRightArrow 103 curvedLeftArrow 104 curvedUpArrow 105 curvedDownArrow " +
+    "106 cloudCallout 107 ellipseRibbon 108 ellipseRibbon2 109 flowChartProcess 110 flowChartDecision 111 flowChartInputOutput " +
+    "112 flowChartPredefinedProcess 113 flowChartInternalStorage 114 flowChartDocument 115 flowChartMultidocument 116 flowChartTerminator " +
+    "117 flowChartPreparation 118 flowChartManualInput 119 flowChartManualOperation 120 flowChartConnector 121 flowChartPunchedCard " +
+    "122 flowChartPunchedTape 123 flowChartSummingJunction 124 flowChartOr 125 flowChartCollate 126 flowChartSort 127 flowChartExtract " +
+    "128 flowChartMerge 129 flowChartOfflineStorage 130 flowChartOnlineStorage 131 flowChartMagneticTape 132 flowChartMagneticDisk " +
+    "133 flowChartMagneticDrum 134 flowChartDisplay 135 flowChartDelay 176 flowChartAlternateProcess 177 flowChartOffpageConnector " +
+    "182 leftRightUpArrow 183 sun 184 moon 185 bracketPair 186 bracePair 187 star4 188 doubleWave 189 actionButtonBlank 190 actionButtonHome " +
+    "191 actionButtonHelp 192 actionButtonInformation 193 actionButtonForwardNext 194 actionButtonBackPrevious 195 actionButtonEnd " +
+    "196 actionButtonBeginning 197 actionButtonReturn 198 actionButtonDocument 199 actionButtonSound 200 actionButtonMovie 202 rect"
+  ).match(/\d+ \w+/g).map((pair) => pair.split(" ")));
 
-  /** The name that is drawn for a kind, or "" when the shape is not known. */
-  function known(kind) {
-    const name = SAME[kind] || kind;
-    return name === "rect" || name === "roundRect" || name === "ellipse" || Object.hasOwn(CORNERS, name) || SLOPED.has(name) || OPEN.has(name) ? name : "";
+  // ---- Forms ----
+
+  const parsed = new Map();
+
+  /** A preset shape as { adjusts, guides, text, paths }, or null. */
+  function preset(kind) {
+    if (!Object.hasOwn(ShapePresets, kind)) return null;
+    if (!parsed.has(kind)) {
+      const [adjusts, guides, text, ...paths] = ShapePresets[kind].split("|");
+      const lines = (part) => part.split(";").filter(Boolean).map((line) => line.split(" "));
+      parsed.set(kind, {
+        adjusts: lines(adjusts).map(([name, , value]) => [name, value]), guides: lines(guides), text: text ? text.split(" ") : null,
+        paths: paths.map((path) => {
+          const [[w, h, fill, stroke], ...commands] = lines(path);
+          return { w: Number(w), h: Number(h), fill, stroke: stroke === "1", commands };
+        }),
+      });
+    }
+    return parsed.get(kind);
   }
 
-  function sloped(name, w, h) {
-    const side = Math.min(w, h) / 4;
-    const half = Math.min(w, h) / 2;
-    const [mid, down] = [w / 2, h / 2];
-    switch (name) {
-      case "parallelogram": return [[side, 0], [w, 0], [w - side, h], [0, h]];
-      case "trapezoid": return [[side, 0], [w - side, 0], [w, h], [0, h]];
-      case "hexagon": return [[side, 0], [w - side, 0], [w, down], [w - side, h], [side, h], [0, down]];
-      case "octagon": return [[side, 0], [w - side, 0], [w, side], [w, h - side], [w - side, h], [side, h], [0, h - side], [0, side]];
-      case "plus": return [[side, 0], [w - side, 0], [w - side, side], [w, side], [w, h - side], [w - side, h - side], [w - side, h], [side, h], [side, h - side], [0, h - side], [0, side], [side, side]];
-      case "homePlate": return [[0, 0], [w - half, 0], [w, down], [w - half, h], [0, h]];
-      case "chevron": return [[0, 0], [w - half, 0], [w, down], [w - half, h], [0, h], [half, down]];
-      case "rightArrow": return [[0, h / 4], [w - half, h / 4], [w - half, 0], [w, down], [w - half, h], [w - half, (h * 3) / 4], [0, (h * 3) / 4]];
-      case "leftRightArrow": return [[0, down], [half, 0], [half, h / 4], [w - half, h / 4], [w - half, 0], [w, down], [w - half, h], [w - half, (h * 3) / 4], [half, (h * 3) / 4], [half, h]];
-      case "leftArrow": return sloped("rightArrow", w, h).map(([x, y]) => [w - x, y]);
-      case "downArrow": return sloped("rightArrow", h, w).map(([x, y]) => [y, x]);
-      default: return mid && sloped("downArrow", w, h).map(([x, y]) => [x, h - y]);
+  const known = (kind) => (preset(kind) ? kind : "");
+
+  // Angles of the standard are in parts of a degree.
+  const radians = (angle) => (angle / DEGREE / 180) * Math.PI;
+  const angleOf = (y, x) => (Math.atan2(y, x) / Math.PI) * 180 * DEGREE;
+  const OPERATIONS = {
+    val: (x) => x, "*/": (x, y, z) => (z ? (x * y) / z : 0), "+-": (x, y, z) => x + y - z, "+/": (x, y, z) => (z ? (x + y) / z : 0),
+    "?:": (x, y, z) => (x > 0 ? y : z), abs: Math.abs, at2: (x, y) => angleOf(y, x), cos: (x, y) => x * Math.cos(radians(y)),
+    sin: (x, y) => x * Math.sin(radians(y)), tan: (x, y) => x * Math.tan(radians(y)), max: Math.max, min: Math.min,
+    cat2: (x, y, z) => x * Math.cos(Math.atan2(z, y)), sat2: (x, y, z) => x * Math.sin(Math.atan2(z, y)),
+    mod: (x, y, z) => Math.hypot(x, y, z), pin: (x, y, z) => (y < x ? x : y > z ? z : y), sqrt: (x) => Math.sqrt(Math.max(0, x)),
+  };
+
+  /** Gives the numbers behind the names in a form of this size. */
+  function numbersOf(form, adjust, w, h) {
+    const [ss, ls] = [Math.min(w, h), Math.max(w, h)];
+    const found = new Map(Object.entries({ w, h, l: 0, t: 0, r: w, b: h, hc: w / 2, vc: h / 2, ss, ls, cd2: FULL / 2, cd4: FULL / 4, cd8: FULL / 8, "3cd4": FULL * 0.75, "3cd8": FULL * 0.375, "5cd8": FULL * 0.625, "7cd8": FULL * 0.875 }));
+    const get = (word) => {
+      if (found.has(word)) return found.get(word);
+      const number = Number(word);
+      if (word !== "" && Number.isFinite(number)) return number;
+      const [, side, part] = /^(w|h|ss)d(\d+)$/.exec(word) || [];
+      return side ? found.get(side) / Number(part) : 0;
+    };
+    for (const [name, value] of form.adjusts || []) found.set(name, Number(adjust?.[name] ?? value) || 0);
+    for (const [name, operation, ...values] of form.guides || []) {
+      const result = OPERATIONS[operation]?.(...values.map(get));
+      found.set(name, Number.isFinite(result) ? result : 0);
     }
+    return get;
+  }
+
+  const round = (value) => Math.round(value * 100) / 100;
+
+  /** A path of a form as the text of an SVG path, stretched to the size of the shape. */
+  function pathText(path, get, w, h) {
+    const [across, down] = [path.w ? w / path.w : 1, path.h ? h / path.h : 1];
+    const [left, top] = [path.x || 0, path.y || 0];
+    const parts = [];
+    let [x, y] = [0, 0];
+    let [startX, startY] = [0, 0];
+    for (const [letter, ...words] of path.commands.slice(0, MAX_COMMANDS)) {
+      const values = words.map((word) => (typeof word === "number" ? word : get(word)));
+      if (values.some((value) => !Number.isFinite(value))) return "";
+      if (letter === "Z") {
+        parts.push("Z");
+        [x, y] = [startX, startY];
+      } else if (letter === "A") {
+        const [rx, ry] = [Math.abs(values[0] * across), Math.abs(values[1] * down)];
+        // The angles are those that one sees, and an ellipse needs those of the circle behind it.
+        const inner = (angle) => Math.atan2(Math.abs(values[0]) * Math.sin(radians(angle)), Math.abs(values[1]) * Math.cos(radians(angle)));
+        const sweep = Math.max(-FULL, Math.min(FULL, values[3]));
+        const first = inner(values[2]);
+        const [middleX, middleY] = [x - rx * Math.cos(first), y - ry * Math.sin(first)];
+        const count = Math.max(1, Math.ceil(Math.abs(sweep) / (FULL / 4)));
+        for (let step = 1; step <= count; step += 1) {
+          const at = inner(values[2] + (sweep * step) / count);
+          [x, y] = [middleX + rx * Math.cos(at), middleY + ry * Math.sin(at)];
+          parts.push(`A${round(rx)} ${round(ry)} 0 0 ${sweep < 0 ? 0 : 1} ${round(x)} ${round(y)}`);
+        }
+      } else {
+        const points = values.map((value, index) => (index % 2 ? (value - top) * down : (value - left) * across));
+        [x, y] = points.slice(-2);
+        if (letter === "M") [startX, startY] = [x, y];
+        parts.push(letter + points.map(round).join(" "));
+      }
+    }
+    return parts.join("");
+  }
+
+  // ---- Shapes of XLS files ----
+
+  // Where XLS files have the numbers of a shape by other rules: how to turn them into those of the
+  // presets, and what they are when the file does not say. They are parts of 21600.
+  const beside = (usual, across, turned) => [[usual], ([value], w, h) => ({ adj: ((turned ? 1 - value : value) * (across ? w : h)) / Math.min(w, h) })];
+  const arrow = (usual, across, turned) => [usual, ([neck, shaft], w, h) => ({
+    adj1: 1 - 2 * shaft, adj2: ((turned ? 1 - neck : neck) * (across ? w : h)) / Math.min(w, h),
+  })];
+  const pointing = [[1350, 25920], ([x, y]) => ({ adj1: x - 0.5, adj2: y - 0.5 })];
+  const OLD = {
+    rightArrow: arrow([16200, 5400], true, true), leftArrow: arrow([5400, 5400], true, false), upArrow: arrow([5400, 5400], false, false),
+    downArrow: arrow([16200, 5400], false, true), leftRightArrow: arrow([4320, 5400], true, false), upDownArrow: arrow([5400, 4320], false, false),
+    parallelogram: beside(5400, true), trapezoid: beside(5400, true), hexagon: beside(5400, true), homePlate: beside(16200, true, true), chevron: beside(16200, true, true),
+    can: beside(5400, false), wedgeRectCallout: pointing, wedgeRoundRectCallout: pointing, wedgeEllipseCallout: pointing, cloudCallout: pointing,
+    ...Object.fromEntries(["roundRect", "octagon", "plus", "triangle", "plaque", "bevel", "cube", "donut", "noSmoking", "moon", "bracketPair", "bracePair"].map((kind) => [kind, [[], ([adj]) => (adj == null ? {} : { adj })]])),
+    ...Object.fromEntries(["bentConnector3", "curvedConnector3"].map((kind) => [kind, [[], ([adj1]) => (adj1 == null ? {} : { adj1 })]])),
+  };
+  // The up and down arrow has its numbers the other way around.
+  OLD.upDownArrow = [[5400, 4320], ([shaft, neck], w, h) => ({ adj1: 1 - 2 * shaft, adj2: (neck * h) / Math.min(w, h) })];
+
+  function adjustsOf({ kind, adjust, old }, w, h) {
+    if (!old || !OLD[kind]) return adjust;
+    const [usual, turn] = OLD[kind];
+    const values = Array.from({ length: Math.max(usual.length, old.length) }, (_, index) => {
+      const value = old[index] ?? usual[index];
+      return value == null ? null : value / 21600;
+    });
+    return Object.fromEntries(Object.entries(turn(values, w, h)).map(([name, value]) => [name, value * 100000]));
+  }
+
+  // ---- Drawing ----
+
+  const color = (value) => (/^#[0-9a-f]{6}$/i.test(value || "") ? value : "none");
+  const SHADES = { darken: ["#000000", 0.4], darkenLess: ["#000000", 0.2], lighten: ["#ffffff", 0.4], lightenLess: ["#ffffff", 0.2] };
+  let count = 0;
+
+  /** The end of a line, whose size counts in widths of the line. */
+  function endOf({ type, w = 3, len = 3 }, id, line, thick) {
+    const forms = {
+      triangle: "M0 0L10 5L0 10Z", stealth: "M0 0L10 5L0 10L3.5 5Z", diamond: "M0 5L5 0L10 5L5 10Z", oval: "M0 5A5 5 0 1 1 10 5A5 5 0 1 1 0 5Z", arrow: "M1 1L9 5L1 9",
+    };
+    if (!forms[type]) return "";
+    const unit = Math.max(thick, 2);
+    const centered = type === "diamond" || type === "oval";
+    const look = type === "arrow" ? `fill="none" stroke="${line}" stroke-width="${round(20 / (w + len))}" stroke-linecap="round" stroke-linejoin="round"` : `fill="${line}"`;
+    return `<marker id="${id}" viewBox="0 0 10 10" refX="${centered ? 5 : 9}" refY="5" markerUnits="userSpaceOnUse" markerWidth="${round(len * unit)}" markerHeight="${round(w * unit)}" preserveAspectRatio="none" orient="auto-start-reverse"><path d="${forms[type]}" ${look}/></marker>`;
+  }
+
+  function gradientOf({ stops, angle = 0, radial }, id, w, h) {
+    const list = stops.map(({ at, color: ink, opacity = 1 }) =>
+      `<stop offset="${round(Math.max(0, Math.min(1, at)))}" stop-color="${color(ink)}"${opacity < 1 ? ` stop-opacity="${round(opacity)}"` : ""}/>`).join("");
+    if (radial) return `<radialGradient id="${id}" cx="0.5" cy="0.5" r="0.71">${list}</radialGradient>`;
+    const [x, y] = [Math.cos((angle / 180) * Math.PI), Math.sin((angle / 180) * Math.PI)];
+    const reach = (Math.abs(w * x) + Math.abs(h * y)) / 2;
+    return `<linearGradient id="${id}" gradientUnits="userSpaceOnUse" x1="${round(w / 2 - x * reach)}" y1="${round(h / 2 - y * reach)}" x2="${round(w / 2 + x * reach)}" y2="${round(h / 2 + y * reach)}">${list}</linearGradient>`;
+  }
+
+  // The line lies on the edge, so half of it needs room inside.
+  function sizeOf(shape, width, height) {
+    const thick = shape.line ? Math.max(0.75, Math.min(40, shape.width || 1)) : 0;
+    return [Math.max(0.01, width - thick), Math.max(0.01, height - thick), thick];
   }
 
   function svg(shape, width, height) {
-    const name = known(shape.kind);
-    if (!name) return "";
-    const thick = shape.line ? Math.max(0.75, Math.min(20, shape.width || 1)) : 0;
-    // The line lies on the edge, so half of it needs room inside.
-    const [w, h] = [Math.max(0.5, width - thick), Math.max(0.5, height - thick)];
-    const round = (value) => Math.round(value * 100) / 100;
-    const path = (points, close = "Z") => `<path d="M${points.map((point) => point.map(round).join(" ")).join("L")}${close}"/>`;
-    let body;
-    if (name === "rect" || name === "roundRect") body = `<rect width="${round(w)}" height="${round(h)}"${name === "rect" ? "" : ` rx="${round(Math.min(w, h) / 6)}"`}/>`;
-    else if (name === "ellipse") body = `<ellipse cx="${round(w / 2)}" cy="${round(h / 2)}" rx="${round(w / 2)}" ry="${round(h / 2)}"/>`;
-    else if (name === "line") body = path([[0, 0], [w, h]], "");
-    else if (name === "corner") body = path([[0, 0], [w, 0], [w, h]], "");
-    else if (name === "bend") body = path([[0, 0], [w / 2, 0], [w / 2, h], [w, h]], "");
-    else if (name === "curve") body = `<path d="M0 0C${round(w / 2)} 0 ${round(w / 2)} ${round(h)} ${round(w)} ${round(h)}"/>`;
-    else body = path(CORNERS[name]?.map(([x, y]) => [x * w, y * h]) || sloped(name, w, h));
-    const color = (value) => (/^#[0-9a-f]{6}$/i.test(value || "") ? value : "none");
-    const flips = [shape.flipH ? `translate(${round(w)} 0) scale(-1 1)` : "", shape.flipV ? `translate(0 ${round(h)}) scale(1 -1)` : ""].join(" ").trim();
-    return `<svg xmlns="http://www.w3.org/2000/svg" width="${round(width)}" height="${round(height)}" aria-hidden="true">` +
-      `<g transform="translate(${thick / 2} ${thick / 2})${flips && ` ${flips}`}" fill="${OPEN.has(name) ? "none" : color(shape.fill)}"` +
-      `${shape.opacity < 1 ? ` fill-opacity="${round(shape.opacity)}"` : ""} stroke="${color(shape.line)}" stroke-width="${thick}"${shape.dashed ? ` stroke-dasharray="${round(thick * 4)} ${round(thick * 3)}"` : ""}>${body}</g></svg>`;
+    const form = shape.path || preset(shape.kind);
+    if (!form) return "";
+    const [w, h, thick] = sizeOf(shape, width, height);
+    const get = numbersOf(form, adjustsOf(shape, w, h), w, h);
+    const id = `shape-${count += 1}`;
+    const line = color(shape.line);
+    const stops = shape.gradient?.stops?.length > 1 && color(shape.fill) !== "none";
+    const fill = stops ? `url(#${id}-fill)` : color(shape.fill);
+    const defs = [stops ? gradientOf(shape.gradient, `${id}-fill`, w, h) : ""];
+    const ends = ["start", "end"].map((side) => {
+      const end = shape[side] && line !== "none" ? endOf(shape[side], `${id}-${side}`, line, thick) : "";
+      defs.push(end);
+      return end ? ` marker-${side}="url(#${id}-${side})"` : "";
+    }).join("");
+    const body = form.paths.map((path) => {
+      const text = pathText(path, get, w, h);
+      if (!text) return "";
+      const open = !text.includes("Z");
+      const shade = path.fill !== "none" && fill !== "none" && SHADES[path.fill];
+      const drawn = `<path d="${text}"${path.fill === "none" ? ' fill="none"' : ""}${path.stroke === false || shade ? ' stroke="none"' : open ? ends : ""}/>`;
+      return shade ? `${drawn}<path d="${text}" fill="${shade[0]}" fill-opacity="${shade[1]}"${path.stroke === false ? ' stroke="none"' : ""}/>` : drawn;
+    }).join("");
+    if (!body) return "";
+    // Trapezoids of XLS files have their long side at the top.
+    const flipV = Boolean(shape.flipV) !== Boolean(shape.old && shape.kind === "trapezoid");
+    const flips = [shape.flipH ? `translate(${round(w)} 0) scale(-1 1)` : "", flipV ? `translate(0 ${round(h)}) scale(1 -1)` : ""].join(" ").trim();
+    const defined = defs.join("");
+    return `<svg xmlns="http://www.w3.org/2000/svg" width="${round(width)}" height="${round(height)}" aria-hidden="true">${defined && `<defs>${defined}</defs>`}` +
+      `<g transform="translate(${thick / 2} ${thick / 2})${flips && ` ${flips}`}" fill="${fill}"` +
+      `${shape.opacity < 1 ? ` fill-opacity="${round(shape.opacity)}"` : ""} stroke="${line}" stroke-width="${thick}"${shape.dashed ? ` stroke-dasharray="${round(thick * 4)} ${round(thick * 3)}"` : ""}>${body}</g></svg>`;
   }
 
-  return { svg, known, NUMBERS, isOpen: (kind) => OPEN.has(known(kind)) };
+  /** The room for text inside a shape, as the distances { left, top, right, bottom } from its edges in pixels. */
+  function textRoom(shape, width, height) {
+    const form = shape.path || preset(shape.kind);
+    if (!form?.text) return { left: 0, top: 0, right: 0, bottom: 0 };
+    const [w, h] = sizeOf(shape, width, height);
+    const [left, top, right, bottom] = form.text.map(numbersOf(form, adjustsOf(shape, w, h), w, h));
+    const room = { left, top, right: w - right, bottom: h - bottom };
+    if (shape.flipH) [room.left, room.right] = [room.right, room.left];
+    if (shape.flipV) [room.top, room.bottom] = [room.bottom, room.top];
+    const fits = Object.values(room).every((value) => value >= 0) && room.left + room.right < w && room.top + room.bottom < h;
+    return fits ? room : { left: 0, top: 0, right: 0, bottom: 0 };
+  }
+
+  return { svg, textRoom, known, NUMBERS };
 });

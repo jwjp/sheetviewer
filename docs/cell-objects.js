@@ -388,65 +388,146 @@
 
   // ---- Shapes ----
 
+  /** The drawings of one kind, without the simpler copies that some files keep for older programs. */
+  function drawnOf(anchor, name) {
+    return tags(anchor, XDR, name).filter((node) => {
+      for (let above = node.parentNode; above && above !== anchor; above = above.parentNode) {
+        if (local(above) !== "Fallback") continue;
+        const choice = child(above.parentNode, "Choice");
+        return !["sp", "cxnSp", "pic", "graphicFrame"].some((kind) => tags(choice, XDR, kind).length);
+      }
+      return true;
+    });
+  }
+
   const SCHEME = { tx1: "dk1", bg1: "lt1", tx2: "dk2", bg2: "lt2" };
 
+  /** The colors of the theme, and the fills and lines that shapes name by number. */
   function themeOf(files) {
-    const scheme = tags(xml(files, "xl/theme/theme1.xml"), DRAWING, "clrScheme")[0];
-    return (name) => {
+    const theme = xml(files, "xl/theme/theme1.xml");
+    const scheme = tags(theme, DRAWING, "clrScheme")[0];
+    const listed = (name) => Array.from(tags(theme, DRAWING, name)[0]?.childNodes || []).filter((node) => node.nodeType === 1);
+    const color = (name) => {
       const entry = child(scheme, SCHEME[name] || name);
       return child(entry, "srgbClr")?.getAttribute("val") || child(entry, "sysClr")?.getAttribute("lastClr") || "";
     };
+    return { color, fills: listed("fillStyleLst"), lines: listed("lnStyleLst") };
   }
 
-  /** Makes a color lighter or darker while it keeps its hue. */
-  function withLight(hex, factor, more) {
-    const [red, green, blue] = [0, 2, 4].map((at) => parseInt(hex.slice(at, at + 2), 16) / 255);
-    const [low, high] = [Math.min(red, green, blue), Math.max(red, green, blue)];
+  const PRESET_COLORS = { black: "000000", white: "ffffff", red: "ff0000", green: "008000", blue: "0000ff", yellow: "ffff00", gray: "808080", orange: "ffa500" };
+  const toLight = (part) => (part <= 0.04045 ? part / 12.92 : ((part + 0.055) / 1.055) ** 2.4);
+  const fromLight = (part) => (part <= 0.0031308 ? part * 12.92 : 1.055 * part ** (1 / 2.4) - 0.055);
+
+  /** Changes the lightness and the strength of a color, given as parts from 0 to 1, and keeps its hue. */
+  function withHue(parts, change) {
+    const [low, high] = [Math.min(...parts), Math.max(...parts)];
     const light = (low + high) / 2;
-    const target = Math.max(0, Math.min(1, light * factor + more));
-    const strong = high === low ? 0 : (high - low) / (1 - Math.abs(2 * light - 1));
+    const strength = high === low ? 0 : (high - low) / (1 - Math.abs(2 * light - 1));
+    const [target, strong] = change(light, strength).map((value) => Math.max(0, Math.min(1, value)));
     const reach = strong * (1 - Math.abs(2 * target - 1));
-    return [red, green, blue].map((part) => {
-      const place = high === low ? 0.5 : (part - low) / (high - low);
-      return Math.round(Math.max(0, Math.min(1, target + reach * (place - 0.5))) * 255).toString(16).padStart(2, "0");
-    }).join("");
+    return parts.map((part) => target + (high === low ? 0 : reach * ((part - low) / (high - low) - 0.5)));
   }
 
-  /** The color inside a fill or a style reference, as { color, opacity }. */
-  function drawnColor(holder, theme) {
+  /** The color inside a fill or a style reference, as { color, opacity }. `own` stands for the color that a theme leaves open. */
+  function drawnColor(holder, theme, own = "") {
     const node = Array.from(holder?.childNodes || []).find((item) => ["srgbClr", "schemeClr", "sysClr", "prstClr"].includes(local(item)));
     if (!node) return { color: "", opacity: 1 };
     const value = node.getAttribute(local(node) === "sysClr" ? "lastClr" : "val") || "";
-    let hex = local(node) === "schemeClr" ? theme(value) : local(node) === "prstClr" ? { black: "000000", white: "ffffff", red: "ff0000" }[value] || "" : value;
+    const hex = local(node) === "schemeClr" ? (value === "phClr" ? own.replace("#", "") : theme.color(value))
+      : local(node) === "prstClr" ? PRESET_COLORS[value] || "" : value;
     if (!/^[0-9a-f]{6}$/i.test(hex)) return { color: "", opacity: 1 };
-    const part = (name) => {
-      const found = child(node, name)?.getAttribute("val");
-      return found == null ? null : Number(found) / 100000;
-    };
-    if (part("lumMod") != null || part("lumOff") != null) hex = withLight(hex, part("lumMod") ?? 1, part("lumOff") ?? 0);
-    const mix = (goal, keep) => [0, 2, 4].map((at) => Math.round(parseInt(hex.slice(at, at + 2), 16) * keep + goal * (1 - keep)).toString(16).padStart(2, "0")).join("");
-    if (part("tint") != null) hex = mix(255, part("tint"));
-    if (part("shade") != null) hex = mix(0, part("shade"));
-    return { color: `#${hex.toLowerCase()}`, opacity: part("alpha") ?? 1 };
+    let parts = [0, 2, 4].map((at) => parseInt(hex.slice(at, at + 2), 16) / 255);
+    let opacity = 1;
+    // The changes are made one after the other.
+    for (const change of Array.from(node.childNodes)) {
+      const amount = Number(change.getAttribute?.("val")) / 100000;
+      if (!Number.isFinite(amount)) continue;
+      switch (local(change)) {
+        case "lumMod": parts = withHue(parts, (light, strength) => [light * amount, strength]); break;
+        case "lumOff": parts = withHue(parts, (light, strength) => [light + amount, strength]); break;
+        case "satMod": parts = withHue(parts, (light, strength) => [light, strength * amount]); break;
+        case "satOff": parts = withHue(parts, (light, strength) => [light, strength + amount]); break;
+        case "tint": parts = parts.map((part) => fromLight(toLight(part) * amount + 1 - amount)); break;
+        case "shade": parts = parts.map((part) => fromLight(toLight(part) * amount)); break;
+        case "alpha": opacity = amount; break;
+        default:
+      }
+    }
+    return { color: `#${parts.map((part) => Math.round(Math.max(0, Math.min(1, part)) * 255).toString(16).padStart(2, "0")).join("")}`, opacity };
   }
+
+  /** A fill as { color, opacity, gradient }, or null for a kind that is not drawn. */
+  function fillOf(node, theme, own) {
+    if (local(node) === "solidFill") return drawnColor(node, theme, own);
+    if (local(node) !== "gradFill") return null;
+    const stops = tags(node, DRAWING, "gs").map((stop) => ({ at: Number(stop.getAttribute("pos")) / 100000 || 0, ...drawnColor(stop, theme, own) }))
+      .filter((stop) => stop.color).sort((a, b) => a.at - b.at);
+    if (!stops.length) return null;
+    const angle = (Number(child(node, "lin")?.getAttribute("ang")) || 0) / 60000;
+    return { color: stops[0].color, opacity: 1, gradient: { stops, ...(child(node, "path") ? { radial: true } : { angle }) } };
+  }
+
+  const kidsOf = (node) => Array.from(node?.childNodes || []).filter((item) => item.nodeType === 1);
+
+  /** The path of a freeform, in the form that shape-view.js takes. */
+  function ownPath(node) {
+    const guides = (name) => kidsOf(child(node, name)).map((guide) => [guide.getAttribute("name"), ...(guide.getAttribute("fmla") || "").trim().split(/\s+/)]);
+    const letters = { moveTo: "M", lnTo: "L", cubicBezTo: "C", quadBezTo: "Q" };
+    const text = child(node, "rect");
+    return {
+      guides: [...guides("avLst"), ...guides("gdLst")],
+      text: text ? ["l", "t", "r", "b"].map((side) => text.getAttribute(side)) : null,
+      paths: kidsOf(child(node, "pathLst")).map((path) => ({
+        w: Number(path.getAttribute("w")) || 0, h: Number(path.getAttribute("h")) || 0,
+        fill: path.getAttribute("fill") || "norm", stroke: !["0", "false"].includes(path.getAttribute("stroke")),
+        commands: kidsOf(path).flatMap((step) => {
+          if (local(step) === "close") return [["Z"]];
+          if (local(step) === "arcTo") return [["A", ...["wR", "hR", "stAng", "swAng"].map((name) => step.getAttribute(name) || "0")]];
+          return letters[local(step)] ? [[letters[local(step)], ...kidsOf(step).flatMap((point) => [point.getAttribute("x") || "0", point.getAttribute("y") || "0"])]] : [];
+        }),
+      })),
+    };
+  }
+
+  const SIZES = { sm: 2, med: 3, lg: 5 };
 
   /** How a shape looks, for shape-view.js, or null when its form is not known. */
   function shapeLook(shape, theme) {
     const own = child(shape, "spPr");
-    const kind = child(own, "prstGeom")?.getAttribute("prst") || "";
-    if (!window.ShapeView.known(kind)) return null;
+    const form = child(own, "prstGeom");
+    const kind = form?.getAttribute("prst") || "";
+    const path = child(own, "custGeom") ? ownPath(child(own, "custGeom")) : null;
+    if (!path?.paths.length && !window.ShapeView.known(kind)) return null;
     const style = child(shape, "style");
+    const usual = (name, list) => {
+      const reference = child(style, name);
+      const number = Number(reference?.getAttribute("idx"));
+      return number ? { node: list[number - 1], color: drawnColor(reference, theme).color } : { color: "" };
+    };
+    const [fills, lines] = [usual("fillRef", theme.fills), usual("lnRef", theme.lines)];
+    const filled = kidsOf(own).find((node) => /^(noFill|solidFill|gradFill|blipFill|pattFill|grpFill)$/.test(local(node)));
+    const none = { color: "", opacity: 1 };
+    const fill = (filled ? (local(filled) === "pattFill" ? drawnColor(child(filled, "bgClr"), theme) : fillOf(filled, theme))
+      : (fills.node && fillOf(fills.node, theme, fills.color)) || (fills.color && { color: fills.color, opacity: 1 })) || none;
     const outline = child(own, "ln");
-    const gradient = tags(child(own, "gradFill"), DRAWING, "gs")[0];
-    const usual = (name) => (Number(child(style, name)?.getAttribute("idx")) ? drawnColor(child(style, name), theme) : { color: "", opacity: 1 });
-    const fill = child(own, "noFill") || child(own, "blipFill") ? { color: "", opacity: 1 }
-      : child(own, "solidFill") ? drawnColor(child(own, "solidFill"), theme) : gradient ? drawnColor(gradient, theme) : usual("fillRef");
-    const line = child(outline, "noFill") ? "" : child(outline, "solidFill") ? drawnColor(child(outline, "solidFill"), theme).color : usual("lnRef").color;
+    const stroke = [outline, lines.node].map((node) => kidsOf(node).find((item) => /^(noFill|solidFill|gradFill)$/.test(local(item)))).find(Boolean);
+    const line = stroke ? fillOf(stroke, theme, lines.color)?.color || "" : lines.color;
+    const adjust = Object.fromEntries(kidsOf(child(form, "avLst")).map((node) => [node.getAttribute("name"), Number((node.getAttribute("fmla") || "").replace("val ", ""))])
+      .filter(([, value]) => Number.isFinite(value)));
+    const end = (name) => {
+      const node = child(outline, name) || child(lines.node, name);
+      const type = node?.getAttribute("type");
+      return type && type !== "none" ? { type, w: SIZES[node.getAttribute("w")] || 3, len: SIZES[node.getAttribute("len")] || 3 } : null;
+    };
+    const [start, finish] = [end("headEnd"), end("tailEnd")];
     const frame = child(own, "xfrm");
     const flag = (name) => ["1", "true"].includes(frame?.getAttribute(name));
+    const width = Number(outline?.getAttribute("w") || lines.node?.getAttribute("w")) || 9525;
     return {
-      kind, fill: fill.color, opacity: fill.opacity, line, width: (Number(outline?.getAttribute("w")) || 9525) / 9525, dashed: !["", "solid"].includes(child(outline, "prstDash")?.getAttribute("val") || ""),
-      flipH: flag("flipH"), flipV: flag("flipV"),
+      kind, ...(path ? { path } : {}), ...(Object.keys(adjust).length ? { adjust } : {}),
+      fill: fill.color, opacity: fill.opacity, ...(fill.gradient ? { gradient: fill.gradient } : {}),
+      line, width: width / 9525, dashed: !["", "solid"].includes(child(outline, "prstDash")?.getAttribute("val") || ""),
+      ...(start ? { start } : {}), ...(finish ? { end: finish } : {}), flipH: flag("flipH"), flipV: flag("flipV"),
     };
   }
 
@@ -526,14 +607,14 @@
           const position = { ...anchorPosition(anchor), ...(tags(anchor, XDR, "to").length && !tags(anchor, XDR, "grpSp").length ? { covers: true } : {}) };
           sheets[index].maxRow = Math.max(sheets[index].maxRow, position.row, position.toRow ?? -1);
           sheets[index].maxCol = Math.max(sheets[index].maxCol, position.col, position.toCol ?? -1);
-          for (const picture of tags(anchor, XDR, "pic")) {
+          for (const picture of drawnOf(anchor, "pic")) {
             const embed = picture.getElementsByTagNameNS(DRAWING, "blip")[0]?.getAttributeNS(REL, "embed");
             const url = imageUrl(files, drawingRels.get(embed)?.path, urls, imageUrls);
             if (!url) continue;
             const name = picture.getElementsByTagNameNS(XDR, "cNvPr")[0]?.getAttribute("name") || "Image";
             sheets[index].items.push({ type: "image", url, name, ...position, ...cropOf(picture), ...turnOf(picture), ...placeInGroup(picture) });
           }
-          for (const shape of [...tags(anchor, XDR, "sp"), ...tags(anchor, XDR, "cxnSp")]) {
+          for (const shape of [...drawnOf(anchor, "sp"), ...drawnOf(anchor, "cxnSp")]) {
             const shaped = shapeRuns(shape, theme);
             const look = shapeLook(shape, theme);
             const placed = { ...(look ? { shape: look } : {}), ...position, ...turnOf(shape), ...placeInGroup(shape) };
@@ -541,7 +622,7 @@
             else if (!look) sheets[index].plainShapes++;
             else if (look.fill || look.line) sheets[index].items.push({ type: "shape", ...placed });
           }
-          for (const frame of tags(anchor, XDR, "graphicFrame")) {
+          for (const frame of drawnOf(anchor, "graphicFrame")) {
             const chartId = frame.getElementsByTagNameNS(CHART, "chart")[0]?.getAttributeNS(REL, "id");
             const name = frame.getElementsByTagNameNS(XDR, "cNvPr")[0]?.getAttribute("name") || "Chart";
             const view = chartView(workbook, drawingRels.get(chartId)?.path, urls, imageUrls);

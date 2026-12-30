@@ -55,14 +55,7 @@
     if (!/^(?:[0-9a-f]{6}|[0-9a-f]{8})$/i.test(hex || "")) return null;
     hex = hex.slice(-6);
     const tint = Number(node.getAttribute("tint") || 0);
-    if (tint) {
-      hex = [0, 2, 4].map((i) => {
-        const value = parseInt(hex.slice(i, i + 2), 16);
-        const adjusted = Math.round(tint < 0 ? value * (1 + tint) : value + (255 - value) * tint);
-        return Math.max(0, Math.min(255, adjusted)).toString(16).padStart(2, "0");
-      }).join("");
-    }
-    return `#${hex}`;
+    return window.LegacyStyles.tinted(`#${hex}`, tint);
   }
 
   function fontStyle(font, theme) {
@@ -360,14 +353,22 @@
     for (const group of Array.from(xml.getElementsByTagName("*")).filter((node) => node.localName === "sparklineGroup")) {
       const flag = (name) => flagSet(group.getAttribute(name));
       const limit = (name) => (group.getAttribute(`${name}AxisType`) === "custom" ? Number(group.getAttribute(`manual${name === "min" ? "Min" : "Max"}`)) : null);
+      const ink = (name) => color(child(group, `color${name}`), theme);
+      const marks = Object.fromEntries(["first", "last", "high", "low", "negative"].filter(flag)
+        .map((name) => [name, ink(name[0].toUpperCase() + name.slice(1)) || ink("Series")]));
+      // Charts of one group may share their limits, so each knows what the others show.
+      const shared = [];
       const look = {
         kind: { column: "column", stacked: "stacked" }[group.getAttribute("type")] || "line",
-        color: color(child(group, "colorSeries"), theme), negative: flag("negative") ? color(child(group, "colorNegative"), theme) : null,
-        markers: flag("markers"), axis: flag("displayXAxis"), low: limit("min"), high: limit("max"),
+        color: ink("Series"), marks, markers: flag("markers") ? ink("Markers") || ink("Series") : null, axis: flag("displayXAxis") ? ink("Axis") || "#808080" : null,
+        low: limit("min"), high: limit("max"), sameLow: group.getAttribute("minAxisType") === "group", sameHigh: group.getAttribute("maxAxisType") === "group", shared,
+        width: Number(group.getAttribute("lineWeight")) || 0.75, empty: group.getAttribute("displayEmptyCellsAs") || "zero", backwards: flag("rightToLeft"),
       };
       for (const item of children(child(group, "sparklines"), "sparkline")) {
         const [place, source] = ["sqref", "f"].map((name) => child(item, name)?.textContent.trim());
-        if (place && source) found.set(place.replace(/\$/g, ""), { ...look, source });
+        if (!place || !source) continue;
+        shared.push(source);
+        found.set(place.replace(/\$/g, ""), { ...look, source });
       }
     }
     return found;

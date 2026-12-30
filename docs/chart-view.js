@@ -441,46 +441,64 @@
 
   /**
    * The small chart inside a cell. `kind` is line, column, or stacked, where stacked only tells
-   * gains from losses. The drawing stretches to the size of the cell.
+   * gains from losses. `marks` holds the colors of the points that stand out: first, last, high,
+   * low, and negative. The drawing stretches to the size of the cell.
    */
-  function sparkline({ kind, color, negative, markers, axis, low, high }, values) {
-    const points = values.slice(0, MAX_POINTS);
-    const numbers = points.filter(Number.isFinite);
-    if (!numbers.length) return "";
+  function sparkline({ kind, color, marks = {}, markers, axis, low, high, width = 0.75, empty = "gap", backwards }, values) {
+    let points = values.slice(0, MAX_POINTS).map((value) => (Number.isFinite(value) ? value : null));
+    if (!points.some((value) => value != null)) return "";
+    if (empty === "zero") points = points.map((value) => value ?? 0);
+    if (backwards) points.reverse();
+    const numbers = points.filter((value) => value != null);
     const [w, h] = [100, 30];
     const ink = (value, usual) => (/^#[0-9a-f]{6}$/i.test(value || "") ? value : usual);
     const main = ink(color, "#376092");
     const round = (value) => Math.round(value * 100) / 100;
+    const [least, most] = [Math.min(...numbers), Math.max(...numbers)];
+    const [first, last] = [points.findIndex((value) => value != null), points.findLastIndex((value) => value != null)];
+    // The later ones win where a point is more than one of them.
+    const inkAt = (value, index, usual) => {
+      const found = [[value < 0, marks.negative], [index === (backwards ? last : first), marks.first], [index === (backwards ? first : last), marks.last], [value === least, marks.low], [value === most, marks.high]]
+        .filter(([is, own]) => is && own).at(-1);
+      return found ? ink(found[1], main) : usual;
+    };
     let body = "";
+    const line = (at) => `<path d="M0 ${round(at)}H${w}" stroke="${ink(axis, "#808080")}" stroke-width="0.75"/>`;
     if (kind === "line") {
-      const [min, max] = [low ?? Math.min(...numbers), high ?? Math.max(...numbers)];
+      const [min, max] = [low ?? least, high ?? most];
       const x = (index) => round(points.length > 1 ? 2 + (index / (points.length - 1)) * (w - 4) : w / 2);
-      const y = (value) => round(max === min ? h / 2 : h - 3 - ((Math.max(min, Math.min(max, value)) - min) / (max - min)) * (h - 6));
-      if (axis && min < 0 && max > 0) body += `<path d="M0 ${y(0)}H${w}" stroke="#808080" stroke-width="0.75"/>`;
+      const y = (value) => round(max <= min ? h / 2 : h - 3 - ((Math.max(min, Math.min(max, value)) - min) / (max - min)) * (h - 6));
+      if (axis && min < 0 && max > 0) body += line(y(0));
       let open = false;
       const path = points.map((value, index) => {
-        if (!Number.isFinite(value)) {
-          open = false;
+        if (value == null) {
+          if (empty !== "span") open = false;
           return "";
         }
         const step = `${open ? "L" : "M"}${x(index)} ${y(value)}`;
         open = true;
         return step;
       }).join("");
-      body += `<path d="${path}" fill="none" stroke="${main}" stroke-width="1.25"/>`;
+      body += `<path d="${path}" fill="none" stroke="${main}" stroke-width="${round(Math.max(1, Math.min(6, (width * 4) / 3)))}" stroke-linejoin="round"/>`;
       // A line of no length with round ends stays a dot when the drawing is stretched.
-      if (markers || numbers.length === 1) body += `<path d="${points.map((value, index) => (Number.isFinite(value) ? `M${x(index)} ${y(value)}h0.01` : "")).join("")}" stroke="${main}" stroke-width="4" stroke-linecap="round"/>`;
+      const dots = new Map();
+      points.forEach((value, index) => {
+        const own = value == null ? "" : inkAt(value, index, markers ? ink(markers, main) : numbers.length === 1 ? main : "");
+        if (own) dots.set(own, `${dots.get(own) || ""}M${x(index)} ${y(value)}h0.01`);
+      });
+      for (const [own, places] of dots) body += `<path d="${places}" stroke="${own}" stroke-width="4" stroke-linecap="round"/>`;
     } else {
       const signs = kind === "stacked";
-      const heights = points.map((value) => (Number.isFinite(value) ? (signs ? Math.sign(value) : value) : 0));
-      const [min, max] = signs ? [-1, 1] : [Math.min(0, low ?? Math.min(...heights)), Math.max(0, high ?? Math.max(...heights))];
+      const heights = points.map((value) => (value == null ? 0 : signs ? Math.sign(value) : value));
+      const [min, max] = signs ? [-1, 1] : [Math.min(0, low ?? least), Math.max(0, high ?? most)];
       const y = (value) => (max === min ? h - 1 : 1 + ((max - Math.max(min, Math.min(max, value))) / (max - min)) * (h - 2));
       const step = w / points.length;
       heights.forEach((value, index) => {
         if (!value) return;
         const [top, bottom] = [Math.min(y(value), y(0)), Math.max(y(value), y(0))];
-        body += `<rect x="${round(index * step + step * 0.1)}" y="${round(top)}" width="${round(step * 0.8)}" height="${round(Math.max(0.75, bottom - top))}" fill="${value < 0 ? ink(negative, main) : main}"/>`;
+        body += `<rect x="${round(index * step + step * 0.1)}" y="${round(top)}" width="${round(step * 0.8)}" height="${round(Math.max(0.75, bottom - top))}" fill="${inkAt(points[index], index, main)}"/>`;
       });
+      if (axis && min < 0 && max > 0) body += line(y(0));
     }
     return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" aria-hidden="true">${body}</svg>`;
   }

@@ -4,6 +4,15 @@
 
 ## Unreleased
 
+## 0.1.37 — All shapes, exact table colors, and faster ODS files
+
+- Draw all 187 preset shapes of Office with their adjusted proportions, freeforms, arrowheads, and gradients in XLSX, XLSM, XLSB, XLS, and ODS files. Put the text of a shape where the shape leaves room for it.
+- Show turned shapes of ODS files in their place.
+- Take the built-in table styles from the standard instead of approximating them, and make colors lighter and darker exactly as Excel does. Show table styles in XLSB files too, and count only visible rows for the stripes.
+- Draw sparklines with the colors of their high, low, first, last, and negative points, shared limits, line weight, and right-to-left order.
+- Open large ODS files much faster. A file with 720,000 cells took about 13 seconds and now takes about 3. XLS files of that size open in about 4.5 seconds instead of 7.
+- Stop showing shapes twice that a file also keeps in a simpler form for older programs.
+
 ## 0.1.36 — Shapes, table styles, sparklines, and faster opening
 
 - Draw rectangles, ellipses, lines, arrows, and other common shapes of XLSX, XLSM, XLS, and ODS files with their fill, line, and rotation, and put the text of a shape on it.

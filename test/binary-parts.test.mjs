@@ -149,3 +149,42 @@ test("a second axis has numbers of its own, and a full legend is cut", () => {
   const legend = ChartView.svg(many).match(/아주/g).length;
   assert.ok(legend < 10, String(legend));
 });
+
+test("freeforms, gradients, and arrowheads of XLS files are read", () => {
+  const short = (id, value) => Buffer.concat([words(id), longs(value)]);
+  const list = (size, ...values) => Buffer.concat([words(values.length / (size / 2), values.length / (size / 2), size), words(...values)]);
+  const points = list(4, 0, 0, 100, 0, 100, 50);
+  const steps = list(2, 0x4000, 0x0002, 0x6001, 0x8000);
+  const properties = Buffer.concat([
+    short(0x142, 100), short(0x143, 50), short(0x8145, points.length), short(0x8146, steps.length), short(0x180, 7), short(0x181, 0x0000ff), short(0x183, 0xff0000),
+    short(0x1d1, 1), short(0x1d4, 2), points, steps,
+  ]);
+  const drawn = shape(0xf004, 0, shape(0xf00a, 0, longs(1, 0)), shape(0xf00b, 9, properties), shape(0xf010, 0, words(0, 1, 0, 2, 0, 3, 0, 5, 0)), shape(0xf011, 0));
+  const { items } = collect(XlsObjects.collector, [[0xec, drawn], [0x5d, words(0x15, 18, 30, 1)]], { fontOf: () => null }, []);
+  const { shape: look } = items[0];
+  assert.deepEqual(look.path.paths[0].commands, [["M", 0, 0], ["L", 100, 0], ["L", 100, 50], ["Z"]]);
+  assert.deepEqual(look.gradient.stops.map((stop) => stop.color), ["#ff0000", "#0000ff"]);
+  assert.deepEqual(look.end, { type: "triangle", w: 5, len: 3 });
+  assert.equal(look.start, undefined);
+});
+
+test("tables of XLSB files keep their area and style", () => {
+  const table = Buffer.concat([
+    part(343, longs(1, 4, 0, 2), longs(0, 1), longs(1, 1), Buffer.alloc(40)), part(513, words(4), wide("TableStyleMedium2")), part(344),
+  ]);
+  const sheet = Buffer.concat([part(129), part(660, longs(1)), part(661, wide("rId1")), part(662), part(130)]);
+  const names = "http://schemas.openxmlformats.org";
+  const relations = (...list) => Buffer.from(`<Relationships xmlns="${names}/package/2006/relationships">${list.map(([id, kind, target]) => `<Relationship Id="${id}" Type="${names}/officeDocument/2006/relationships/${kind}" Target="${target}"/>`).join("")}</Relationships>`);
+  const files = {
+    "xl/workbook.bin": { content: Buffer.concat([part(131), part(143), part(156, longs(0, 1), wide("rId1"), wide("S")), part(144), part(132)]) },
+    "xl/_rels/workbook.bin.rels": { content: relations(["rId1", "worksheet", "worksheets/sheet1.bin"]) },
+    "xl/worksheets/sheet1.bin": { content: sheet },
+    "xl/worksheets/_rels/sheet1.bin.rels": { content: relations(["rId1", "table", "../tables/table1.bin"]) },
+    "xl/tables/table1.bin": { content: table },
+  };
+  addParts(files);
+  const text = (path) => String(files[path].content);
+  assert.match(text("xl/tables/table1.xml"), /ref="A2:C5" headerRowCount="1" totalsRowCount="1".*name="TableStyleMedium2".*showRowStripes="1"/);
+  assert.match(text("xl/worksheets/sheet1.xml"), /<tablePart [^>]*"rId1"/);
+  assert.match(text("xl/worksheets/_rels/sheet1.xml.rels"), /tables\/table1\.xml/);
+});

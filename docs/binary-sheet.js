@@ -6,10 +6,10 @@
   const part = (file, name) => (node ? require(file) : root[name]);
   const api = factory(part("./legacy-styles.js", "LegacyStyles"), part("./xls-rules.js", "XlsRules"), part("./xlsb-parts.js", "XlsbParts"),
     part("./xls-objects.js", "XlsObjects"),
-    part("./ods-parts.js", "OdsParts"));
+    part("./ods-parts.js", "OdsParts"), part("./ods-cells.js", "OdsCells"), part("./vendor/xlsx.full.min.js", "XLSX"));
   if (node) module.exports = api;
   else root.BinarySheet = api;
-})(typeof globalThis !== "undefined" ? globalThis : this, function (LegacyStyles, XlsRules, XlsbParts, XlsObjects, OdsParts) {
+})(typeof globalThis !== "undefined" ? globalThis : this, function (LegacyStyles, XlsRules, XlsbParts, XlsObjects, OdsParts, OdsCells, XLSX) {
   "use strict";
 
   const MAX_REPEAT = 100000;
@@ -309,8 +309,44 @@
     });
   }
 
+  const ODS_PARTS = ["META-INF/manifest.xml", "content.xml", "styles.xml", "meta.xml"];
+  // Below this many letters SheetJS alone is fast enough.
+  const LONG_ODS = 1000000;
+
+  /** Reads an ODS file with many plain cells in two steps, or returns null when that does not help. */
+  async function readLongOds(input, options, shortest = LONG_ODS) {
+    const parts = await zipFiles(input, ODS_PARTS);
+    if (!parts.has("META-INF/manifest.xml") || (parts.get("content.xml")?.length || 0) < shortest) return null;
+    const found = OdsCells.split(new TextDecoder().decode(parts.get("content.xml")));
+    if (!found?.count) return null;
+    parts.set("content.xml", new TextEncoder().encode(found.xml));
+    const { CFB } = XLSX;
+    const zip = CFB.utils.cfb_new();
+    for (const [name, data] of parts) CFB.utils.cfb_add(zip, `/${name}`, data);
+    const workbook = XLSX.read(CFB.write(zip, { fileType: "zip", type: "array" }), { ...options, type: "array" });
+    if (!OdsCells.join(workbook, found.tables, XLSX.utils)) return null;
+    workbook.odsContent = found.xml;
+    return workbook;
+  }
+
+  /** Reads a workbook with SheetJS. */
+  async function read(input, options, kind) {
+    if (kind === "ods") {
+      try {
+        const workbook = await readLongOds(input, options);
+        if (workbook) return workbook;
+      } catch (error) {
+        // SheetJS reads the whole file, and its message tells what is wrong with it.
+        console.warn("Could not read the cells ahead:", error);
+      }
+    }
+    return XLSX.read(input, options);
+  }
+
   async function applyOds(workbook, input) {
-    const files = await zipText(input, ["content.xml", "styles.xml", "settings.xml"]);
+    const files = await zipText(input, workbook.odsContent ? ["styles.xml", "settings.xml"] : ["content.xml", "styles.xml", "settings.xml"]);
+    if (workbook.odsContent) files.set("content.xml", workbook.odsContent);
+    delete workbook.odsContent;
     const [content, shared, settings] = ["content.xml", "styles.xml", "settings.xml"].map((name) => parseXml(files.get(name)));
     if (!content) return;
     applyOdsStyles(workbook, content, shared);
@@ -318,7 +354,7 @@
     const paths = OdsParts.neededPaths(content);
     const [body] = Array.from(content.getElementsByTagName("*")).filter((node) => node.localName === "spreadsheet");
     const tables = Array.from(body?.childNodes || []).filter((node) => node.localName === "table");
-    const { sheets, pictures } = OdsParts.objectsOf(tables, await zipFiles(input, paths), parseXml, LegacyStyles.odsStyleBook(content, shared).property);
+    const { sheets, pictures } = OdsParts.objectsOf(tables, await zipFiles(input, paths), parseXml, LegacyStyles.odsStyleBook(content, shared));
     sheets.forEach((drawings, index) => {
       const sheet = workbook.Sheets[workbook.SheetNames[index]];
       if (sheet) sheet["!drawings"] = drawings;
@@ -338,7 +374,8 @@
     } catch (error) {
       console.warn("Failed to read hidden rows, frozen panes, or formatting:", error);
     }
-    if (workbook) delete workbook.cfb;
+    // Nothing uses these, and they take time to hand over from the worker.
+    if (workbook) for (const part of ["cfb", "Strings", "Preamble"]) delete workbook[part];
     return workbook;
   }
 
@@ -347,6 +384,8 @@
     applyBiff,
     odsSheetHints: (content, settings) => odsSheetHints(parseXml(content), parseXml(settings)),
     applyOdsHints,
+    read,
+    readLongOds,
     prepare,
     zipText,
   };

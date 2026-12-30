@@ -774,6 +774,24 @@
     return true;
   }
 
+  const placesBySheet = new WeakMap();
+
+  /** The rows and columns of the cells of a sheet, in the order of `cellKeys`. */
+  function cellPlaces() {
+    let places = placesBySheet.get(state.sheet);
+    if (!places || places.rows.length !== state.cellKeys.length) {
+      const [rows, cols] = [new Int32Array(state.cellKeys.length), new Int32Array(state.cellKeys.length)];
+      state.cellKeys.forEach((key, index) => {
+        const { r, c } = XLSX.utils.decode_cell(key);
+        rows[index] = r;
+        cols[index] = c;
+      });
+      places = { rows, cols };
+      placesBySheet.set(state.sheet, places);
+    }
+    return places;
+  }
+
   // Selection statistics use stored numbers while formula view is on.
   function rebuildStats() {
     if (!state.sheet || state.sheet["!text"]) {
@@ -783,9 +801,10 @@
     const name = activeSheetName();
     const useCalc = state.calculate && !showFormulas() && state.calc;
     const cells = [];
-    for (const key of state.cellKeys) {
-      const address = XLSX.utils.decode_cell(key);
-      const cell = state.sheet[key];
+    const { rows, cols } = cellPlaces();
+    for (let index = 0; index < state.cellKeys.length; index += 1) {
+      const address = { r: rows[index], c: cols[index] };
+      const cell = state.sheet[state.cellKeys[index]];
       let text = cellText(cell);
       let number = cell?.t === "n" && Number.isFinite(Number(cell.v)) ? Number(cell.v) : null;
       if (useCalc && cell?.f) {
@@ -831,7 +850,7 @@
       const parseHere = () => {
         void (async () => {
           try {
-            const workbook = XLSX.read(input, options);
+            const workbook = await window.BinarySheet.read(input, options, kind);
             await window.BinarySheet.prepare(workbook, input, kind);
             finish(resolve, workbook);
           } catch (error) {
@@ -1331,8 +1350,10 @@
     state.statCells = [];
     let maxRow = textGrid ? textGrid.totalRows - 1 : -1,
       maxCol = textGrid ? textGrid.cols - 1 : -1;
-    if (!textGrid) for (const key of state.cellKeys) {
-      const address = XLSX.utils.decode_cell(key);
+    const places = cellPlaces();
+    if (!textGrid) for (let place = 0; place < state.cellKeys.length; place += 1) {
+      const key = state.cellKeys[place];
+      const address = { r: places.rows[place], c: places.cols[place] };
       maxRow = Math.max(maxRow, address.r);
       maxCol = Math.max(maxCol, address.c);
       const text = cellText(state.sheet[key]);
@@ -1503,11 +1524,12 @@
     if (!measure) return;
     const widths = state.naturalColumnWidths;
     const keys = state.cellKeys;
+    const { rows, cols } = cellPlaces();
     let changed = false;
     for (let index = 0; index < keys.length; index++) {
       if (token !== state.measureToken) return;
       const key = keys[index];
-      const { r, c } = XLSX.utils.decode_cell(key);
+      const [r, c] = [rows[index], cols[index]];
       if (r >= state.rowCount || c >= state.colCount || sourceRows[r]?.hpt > 0 || sourceRows[r]?.hpx > 0)
         continue;
       const formatting = formattingAt(key, r, c, state.sheet[key]);
@@ -1726,7 +1748,12 @@
       state.columnStylesBySheet[state.activeIndex]?.get(c) ||
       state.defaultCellStyle;
     for (const table of state.tableLooksBySheet[state.activeIndex] || []) {
-      const look = window.TableStyles.at(table, r, c);
+      if (r < table.r1 || r > table.r2) continue;
+      if (table.countedFor !== state.layoutVersion) {
+        table.countedFor = state.layoutVersion;
+        table.skipped = window.TableStyles.skippedRows(table, (row) => state.viewHiddenRows[row] || (!revealHidden() && state.rowConcealed[row]));
+      }
+      const look = window.TableStyles.at(table, r, c, table.skipped);
       if (look) base = window.TableStyles.under(base, state.defaultCellStyle, look);
     }
     const conditional = conditionalFormatAt(r, c);
@@ -1735,9 +1762,19 @@
 
   function sparklineGraphic(item) {
     if (item.markup === undefined) {
-      const source = item.source.includes("!") ? item.source : `'${activeSheetName().replace(/'/g, "''")}'!${item.source}`;
-      const values = window.CellObjects.cellsOf(state.workbook, source).map((cell) => (cell?.t === "n" ? cell.v : null));
-      item.markup = window.ChartView.sparkline(item, values);
+      const valuesAt = (text) => {
+        const source = text.includes("!") ? text : `'${activeSheetName().replace(/'/g, "''")}'!${text}`;
+        return window.CellObjects.cellsOf(state.workbook, source).map((cell) => (cell?.t === "n" ? cell.v : null));
+      };
+      const limits = {};
+      if (item.sameLow || item.sameHigh) {
+        // The list belongs to the whole group, so the limits are counted once.
+        item.shared.limits ||= item.shared.flatMap(valuesAt).reduce(([low, high], value) =>
+          (value == null ? [low, high] : [Math.min(low, value), Math.max(high, value)]), [Infinity, -Infinity]);
+        if (item.sameLow) limits.low = item.shared.limits[0];
+        if (item.sameHigh) limits.high = item.shared.limits[1];
+      }
+      item.markup = window.ChartView.sparkline({ ...item, ...limits }, valuesAt(item.source));
     }
     const graphic = document.createElement("span");
     graphic.className = "cell-sparkline";
@@ -2126,6 +2163,10 @@
       } else if (item.type === "text") {
         const text = document.createElement("div");
         text.className = `grid-object-words${item.middle ? " is-middle" : ""}${item.center ? " is-center" : ""}`;
+        if (item.shape) {
+          const room = window.ShapeView.textRoom(item.shape, box.width, box.height);
+          text.style.padding = [4 + room.top, 6 + room.right, 4 + room.bottom, 6 + room.left].map((side) => `${Math.round(side)}px`).join(" ");
+        }
         const words = document.createElement("div");
         appendTextRuns(words, item, Boolean(item.shape?.fill && !isPale(item.shape.fill)));
         text.append(words);

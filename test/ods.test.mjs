@@ -6,6 +6,7 @@ import { DOMParser } from "@xmldom/xmldom";
 const require = createRequire(import.meta.url);
 const XLSX = require("../docs/vendor/xlsx.full.min.js");
 const OdsCells = require("../docs/ods-cells.js");
+const CellPack = require("../docs/cell-pack.js");
 const OdsParts = require("../docs/ods-parts.js");
 const ShapeView = require("../docs/shape-view.js");
 const { readLongOds } = require("../docs/binary-sheet.js");
@@ -43,6 +44,7 @@ test("cells of an ODS file that are read ahead equal those that SheetJS reads", 
   const options = { cellFormula: true, cellNF: true, cellDates: false };
   const ahead = await readLongOds(file, options, 0);
   assert.ok(ahead, "the quick way is taken");
+  await CellPack.unpack(ahead);
   const whole = XLSX.read(file, { ...options, type: "array" });
   assert.deepEqual(ahead.SheetNames, whole.SheetNames);
   const plain = (sheet) => JSON.parse(JSON.stringify(Object.fromEntries(Object.entries(sheet).sort(([a], [b]) => (a < b ? -1 : 1)))));
@@ -79,4 +81,20 @@ test("custom shapes, freeforms, and lines of ODS files are read", () => {
   assert.deepEqual([line.shape.kind, line.shape.flipV, line.shape.end.type, line.shape.start], ["line", true, "triangle", undefined]);
   const shaded = lookOf(`<draw:rect ${size}/>`, { "draw:fill": "gradient", "draw:fill-gradient-name": "G" }, '<draw:gradient draw:style="linear" draw:start-color="#ff0000" draw:end-color="#0000ff" draw:angle="0"/>');
   assert.deepEqual(shaded.shape.gradient, { angle: 90, stops: [{ at: 0, color: "#ff0000" }, { at: 1, color: "#0000ff" }] });
+});
+
+test("fills, effects, and bent words of ODS files are read", () => {
+  const size = 'svg:width="4cm" svg:height="2cm" svg:x="0cm" svg:y="0cm"';
+  const hatched = lookOf(`<draw:rect ${size}/>`, { "draw:fill": "hatch", "draw:fill-hatch-name": "H", "draw:shadow": "visible", "draw:shadow-color": "#112233", "draw:shadow-offset-x": "0.1in", "draw:shadow-offset-y": "0in" },
+    '<draw:hatch draw:style="double" draw:color="#ff0000" draw:distance="0.1in" draw:rotation="450"/>').shape;
+  assert.deepEqual([hatched.hatch.turns, hatched.hatch.ink, Math.round(hatched.hatch.gap)], [[45, 135], "#ff0000", 10]);
+  assert.deepEqual([hatched.shadow.color, Math.round(hatched.shadow.dx * 10) / 10, hatched.shadow.dy], ["#112233", 9.6, 0]);
+  const EXTENDED = 'xmlns:drawooo="http://openoffice.org/2010/draw"';
+  // Newer programs write the exact path beside one that older programs understand.
+  const both = lookOf(`<draw:custom-shape ${size} ${EXTENDED}><draw:enhanced-geometry svg:viewBox="0 0 10 10" drawooo:enhanced-path="M 0 0 L 10 10 0 10 Z N" draw:enhanced-path="M 0 0 L 5 5 Z N"/></draw:custom-shape>`).shape;
+  assert.equal(/ d="([^"]*)"/.exec(ShapeView.svg({ ...both, line: "" }, 100, 50))[1], "M0 0L100 50L0 50Z");
+  const deep = lookOf(`<draw:custom-shape ${size}><draw:enhanced-geometry svg:viewBox="0 0 10 10" draw:enhanced-path="M 0 0 L 10 10 0 10 Z N" draw:extrusion="true" draw:extrusion-depth="1in 0" draw:extrusion-rotation-angle="20 30"/></draw:custom-shape>`).shape;
+  assert.deepEqual([Math.round(deep.depth), deep.view], [96, { lat: -20, lon: 30, rev: 0 }]);
+  const bent = lookOf(`<draw:custom-shape ${size}><text:p>Up</text:p><draw:enhanced-geometry svg:viewBox="0 0 10 10" draw:text-path="true" draw:enhanced-path="M 0 0 L 10 5 N M 0 5 L 10 10 N"/></draw:custom-shape>`);
+  assert.deepEqual([bent.type, bent.text, bent.bend.path.paths.length], ["text", "Up", 2]);
 });

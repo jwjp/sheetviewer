@@ -233,11 +233,46 @@ test("shapes, a table style, and a sparkline of an XLSX file are drawn", async (
   await expect(cell(0, 1)).toHaveCSS("color", "rgb(255, 255, 255)");
   await expect(cell(2, 1)).not.toHaveCSS("color", "rgb(255, 255, 255)");
   await expect(page.locator(".grid-object path")).toBeVisible();
-  await expect(page.locator(".grid-object g")).toHaveAttribute("fill", "#ff8800");
+  await expect(page.locator(".grid-object g[fill]")).toHaveAttribute("fill", "#ff8800");
   await expect(cell(1, 2).locator("svg rect")).toHaveCount(2);
   // The small chart stays inside its cell.
   const [outer, inner] = [await cell(1, 2).boundingBox(), await cell(1, 2).locator("svg").boundingBox()];
   expect(inner.x >= outer.x && inner.y >= outer.y && inner.x + inner.width <= outer.x + outer.width && inner.y + inner.height <= outer.y + outer.height).toBe(true);
+});
+
+test("bent words and a shape with a shadow follow the zoom of the grid", async ({ page }) => {
+  const zip = await JSZip.loadAsync(workbookFile("a.xlsx", { S: [["Name", "Sum"], ["a", 1]] }).buffer);
+  const DOC = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+  const DRAW = "http://schemas.openxmlformats.org/drawingml/2006";
+  const path = "xl/worksheets/sheet1.xml";
+  const sheet = await zip.file(path).async("string");
+  zip.file(path, sheet.replace("</worksheet>", `<drawing xmlns:r="${DOC}" r:id="rIdD"/></worksheet>`));
+  zip.file("xl/worksheets/_rels/sheet1.xml.rels", `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdD" Type="${DOC}/drawing" Target="../drawings/drawing1.xml"/></Relationships>`);
+  const red = '<a:solidFill><a:srgbClr val="FF0000"/></a:solidFill>';
+  const placed = (row, inside) => `<xdr:absoluteAnchor><xdr:pos x="952500" y="${row}"/><xdr:ext cx="1905000" cy="952500"/><xdr:sp>${inside}</xdr:sp></xdr:absoluteAnchor>`;
+  zip.file("xl/drawings/drawing1.xml", `<xdr:wsDr xmlns:xdr="${DRAW}/spreadsheetDrawing" xmlns:a="${DRAW}/main">
+    ${placed(0, `<xdr:spPr><a:prstGeom prst="rect"/>${red}<a:effectLst><a:outerShdw blurRad="50800" dist="50800" dir="2700000"><a:srgbClr val="000000"/></a:outerShdw></a:effectLst></xdr:spPr>`)}
+    ${placed(1905000, `<xdr:spPr><a:prstGeom prst="rect"/><a:noFill/></xdr:spPr><xdr:txBody><a:bodyPr><a:prstTxWarp prst="textWave1"/></a:bodyPr><a:p><a:r><a:rPr sz="2000">${red}</a:rPr><a:t>Wave</a:t></a:r></a:p></xdr:txBody>`)}</xdr:wsDr>`);
+  await page.setInputFiles("#fileInput", { name: "bent.xlsx", mimeType: "application/octet-stream", buffer: await zip.generateAsync({ type: "nodebuffer" }) });
+  const words = page.locator(".grid-object img.grid-object-bent");
+  await expect(words).toHaveAttribute("alt", "Wave");
+  expect(await words.evaluate((image) => image.decode().then(() => image.naturalWidth))).toBeGreaterThan(100);
+  await expect(page.locator(".grid-object svg filter")).toHaveCount(1);
+  const shape = page.locator(".grid-object").first();
+  const before = (await shape.boundingBox()).width;
+  expect(Math.round(before)).toBe(200);
+  await page.click("#zoomIn");
+  await expect.poll(async () => (await shape.boundingBox()).width).toBeGreaterThan(before * 1.05);
+});
+
+test("a tab without cells of its own shows an empty sheet", async ({ page }) => {
+  const zip = await JSZip.loadAsync(workbookFile("a.xlsx", { One: [["first"]], Two: [["second"]] }).buffer);
+  zip.remove("xl/worksheets/sheet2.xml");
+  await page.setInputFiles("#fileInput", { name: "module.xlsx", mimeType: "application/octet-stream", buffer: await zip.generateAsync({ type: "nodebuffer" }) });
+  await expect(page.locator('.grid-cell[data-row="0"][data-col="0"]')).toHaveText("first");
+  await page.locator(".sheet-tab").nth(1).click();
+  await expect(page.locator(".sheet-tab").nth(1)).toHaveClass(/active/);
+  await expect(page.getByText("first", { exact: true })).toHaveCount(0);
 });
 
 test("a file opened while the password is asked takes over", async ({ page }) => {

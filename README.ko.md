@@ -28,8 +28,8 @@ Windows 설치 프로그램은 `.csv`, `.tsv`, `.xlsx`, `.xls`, `.xlsm`, `.xlsb`
 - 열·행 머리글 경계를 드래그하여 너비·높이 조절, 더블클릭하여 내용에 맞게 자동 조절
 - 열·행 머리글을 클릭하거나 여러 머리글에 걸쳐 드래그하여 해당 데이터 선택, Ctrl+A로 시트의 데이터 범위 전체 선택
 - 셀 드래그 또는 Shift+클릭 / Shift+방향키로 범위 선택, Ctrl+C로 표시된 값을 표 형태로 복사하여 엑셀 등 스프레드시트에 붙여넣기
-- 통합 문서의 그림, 도형, 도형 텍스트, 차트를 목록과 격자 위의 대략적인 위치에 표시. 도형은 Office의 기본 도형 전체와 자유형, 화살촉, 그라데이션까지 그림. 도형 텍스트는 파일에 저장된 크기, 굵게, 색을 유지. 차트는 파일에 미리보기 이미지가 있으면 그 이미지를 표시하고, 없으면 저장된 값으로 막대·선·영역·원·분산형·거품형·방사형 차트를 그리며 보조 축도 표시
-- XLSX, XLSM, XLSB의 숫자 표시 형식·부분별 글자 서식·글꼴·색상·무늬/그라데이션 채우기·테두리·정렬·병합·행 높이·열 너비·조건부 서식 표시, XLS와 ODS의 글꼴·색·배경·테두리·정렬·조건부 서식 표시, 한셀 문서의 단색 배경 표시
+- 통합 문서의 그림, 도형, 도형 텍스트, 차트를 목록과 격자 위의 대략적인 위치에 표시. 도형은 Office의 기본 도형 전체와 자유형, 화살촉, 그라데이션, 무늬·그림 채우기, 그림자, 입체 효과, 휘어진 WordArt까지 그림. 도형 텍스트는 파일에 저장된 크기, 굵게, 색을 유지. 차트는 파일에 미리보기 이미지가 있으면 그 이미지를 표시하고, 없으면 저장된 값으로 막대·선·영역·원·분산형·거품형·방사형 차트를 그리며 보조 축도 표시
+- XLSX, XLSM, XLSB의 숫자 표시 형식·부분별 글자 서식·글꼴·색상·무늬/그라데이션 채우기·테두리·정렬·병합·행 높이·열 너비·조건부 서식·스파크라인 표시, XLS와 ODS의 글꼴·색·배경·테두리·정렬·조건부 서식 표시, 한셀 문서의 단색 배경 표시
 - 모든 시트에서 검색하고 결과 사이를 이동하며, 다른 시트의 결과는 그 시트를 열어 표시. 대소문자 구분, 셀 전체 일치, 현재 시트만 찾기를 선택할 수 있음
 - 현재 시트의 표시 값을 CSV로 내보내거나, 사용한 범위를 페이지로 인쇄
 - 파일을 바꾸지 않고 이 화면에서 행을 걸러 보기
@@ -78,7 +78,7 @@ Windows 설치 프로그램은 `.csv`, `.tsv`, `.xlsx`, `.xls`, `.xlsm`, `.xlsb`
 - 차트는 저장된 미리보기 이미지를 쓰거나, 저장된 값으로 평면 차트를 그립니다. 추세선, 오차 막대, 데이터 레이블은 그리지 않습니다. 표면형 차트와 값이 없는 차트는 이름만 표시합니다.
 - 조건부 서식의 수식 규칙은 계산 기능과 같은 함수를 씁니다. 계산할 수 없는 규칙은 적용하지 않습니다. 무늬 채우기와 아이콘은 비슷하게 표시합니다.
 - XLS(Excel 97 이상)와 ODS는 서식, 그림, 글상자, 차트를 표시합니다. 조건부 서식이 바꾸는 숫자 형식은 표시하지 않습니다. 한셀 서식은 내장 파서가 읽어낸 범위에 따라 표시됩니다.
-- 도형의 그림자, 네온, 3차원 효과는 그리지 않고, WordArt는 일반 글자로 보여 줍니다. 무늬나 그림으로 채운 도형은 한 가지 색으로 칠합니다. XLSB의 스파크라인은 표시하지 않습니다.
+- 입체 도형은 원근과 조명 없이 옆에서 본 모양으로 그리고, 입체 테두리는 밝고 어두운 가장자리로만 나타냅니다. 휘어진 WordArt는 이 컴퓨터의 글꼴로 그립니다. 모양이 계산식으로 저장된 XLS 도형은 글자가 있으면 사각형으로 그리고, 없으면 그리지 않습니다. XLSB의 스파크라인은 공개 명세를 따랐고, 시험용으로 만든 파일로만 확인했습니다.
 - http, https, mailto 링크만 열립니다. 매크로는 실행하지 않습니다. 암호가 필요한 파일은 암호를 입력해 엽니다. 권한 관리(IRM) 파일은 제외됩니다. 한셀 파일은 Office와 같은 방식으로 보호한 경우에만 열리고, 한셀 고유의 방식은 지원하지 않습니다. 암호는 메모리에만 둡니다.
 
 **CSV 파일**
@@ -131,7 +131,7 @@ Tauri 업데이트 서명은 Windows 코드 서명과 별개입니다. 업데이
 
 ## 개발
 
-정적 HTML/CSS/JavaScript 화면과 Tauri 2 데스크톱 셸로 구성됩니다. 화면은 `docs/index.html`, 스타일은 `docs/style.css`, 파일 처리와 표 렌더링은 `docs/app.js`에 있습니다. 주소, 복사, 그룹, 필터, 피벗의 공통 계산은 `docs/sheet-logic.js`에 있습니다. 수식은 `docs/formula-parser.js`가 읽고 `docs/formula-calc.js`가 계산하며, 함수는 `docs/formula-functions.js`에 있습니다. `docs/xls-objects.js`, `docs/xls-rules.js`, `docs/xlsb-parts.js`, `docs/ods-parts.js`는 구형·바이너리 형식의 서식과 그림을 읽고, `docs/ods-cells.js`는 큰 ODS 파일의 일반 셀을 읽습니다. `docs/cell-rules.js`는 조건부 서식을 적용하며, `docs/table-styles.js`는 표 스타일을 담고, `docs/shape-view.js`는 `docs/shape-presets.js`(`scripts/build-shape-presets.mjs`로 만듦)의 모양으로 도형을, `docs/chart-view.js`는 차트와 스파크라인을 그립니다. 암호 해제는 `unlock/`, WMF·EMF 그림은 `metafile/`에 있고, 고친 뒤 `npm run vendor`로 `docs/vendor/unlock.js`와 `docs/vendor/metafile.js`를 다시 만듭니다. Windows 앱 설정은 `src-tauri/tauri.conf.json`에 있습니다. 화면 변경 후 웹과 설치 앱을 모두 확인하세요.
+정적 HTML/CSS/JavaScript 화면과 Tauri 2 데스크톱 셸로 구성됩니다. 화면은 `docs/index.html`, 스타일은 `docs/style.css`, 파일 처리와 표 렌더링은 `docs/app.js`에 있습니다. 주소, 복사, 그룹, 필터, 피벗의 공통 계산은 `docs/sheet-logic.js`에 있습니다. 수식은 `docs/formula-parser.js`가 읽고 `docs/formula-calc.js`가 계산하며, 함수는 `docs/formula-functions.js`에 있습니다. `docs/xls-objects.js`, `docs/xls-rules.js`, `docs/xlsb-parts.js`, `docs/ods-parts.js`는 구형·바이너리 형식의 서식과 그림을 읽고, `docs/ods-cells.js`와 `docs/xls-cells.js`는 큰 ODS와 XLS 파일의 일반 셀을 읽으며, `docs/cell-pack.js`는 셀을 작업자에서 화면으로 넘깁니다. `docs/cell-rules.js`는 조건부 서식을 적용하며, `docs/table-styles.js`는 표 스타일을 담고, `docs/shape-view.js`는 `docs/shape-presets.js`(`scripts/build-shape-presets.mjs`로 만듦)의 모양으로 도형을, `docs/shape-effects.js`는 도형의 채우기·그림자·입체 효과를, `docs/word-art.js`는 휘어진 글자를, `docs/chart-view.js`는 차트와 스파크라인을 그립니다. 암호 해제는 `unlock/`, WMF·EMF 그림은 `metafile/`에 있고, 고친 뒤 `npm run vendor`로 `docs/vendor/unlock.js`와 `docs/vendor/metafile.js`를 다시 만듭니다. Windows 앱 설정은 `src-tauri/tauri.conf.json`에 있습니다. 화면 변경 후 웹과 설치 앱을 모두 확인하세요.
 
 코드 주석과 기본 문서는 영어로 작성하고, 한국어 번역은 해당 `.ko.md` 파일에 유지합니다.
 

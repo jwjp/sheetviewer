@@ -3,13 +3,13 @@
 "use strict";
 
 self.importScripts("./vendor/xlsx.full.min.js", "./legacy-styles.js", "./binary-formula.js",
-  "./xls-rules.js", "./shape-view.js", "./xls-objects.js", "./xlsb-parts.js", "./ods-parts.js", "./ods-cells.js", "./binary-sheet.js");
+  "./xls-rules.js", "./shape-view.js", "./xls-objects.js", "./xlsb-parts.js", "./ods-parts.js", "./cell-pack.js", "./ods-cells.js", "./xls-cells.js", "./binary-sheet.js");
 
 function plainClone(value, seen = new WeakSet(), depth = 0) {
   if (value == null || typeof value === "number" || typeof value === "string" || typeof value === "boolean") {
     return value;
   }
-  if (value instanceof Uint8Array) return value;
+  if (ArrayBuffer.isView(value)) return value;
   if (typeof value !== "object" || depth > 8) return undefined;
   if (seen.has(value)) return undefined;
   seen.add(value);
@@ -29,8 +29,9 @@ self.onmessage = async (event) => {
   try {
     const workbook = await self.BinarySheet.read(data.input, data.options, data.kind);
     await self.BinarySheet.prepare(workbook, data.input, data.kind);
+    const lists = self.CellPack.pack(workbook);
     try {
-      self.postMessage({ workbook });
+      self.postMessage({ workbook }, lists);
     } catch {
       try {
         self.postMessage({ workbook: plainClone(workbook) });

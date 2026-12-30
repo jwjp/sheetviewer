@@ -3,10 +3,11 @@
 // so everything that is not a plain number or text is still read by SheetJS.
 // Loaded as a classic script in the page and the worker, and as CommonJS from node:test.
 (function (root, factory) {
-  const api = factory();
-  if (typeof module === "object" && module.exports) module.exports = api;
+  const node = typeof module === "object" && module.exports;
+  const api = factory(node ? require("./cell-pack.js") : root.CellPack);
+  if (node) module.exports = api;
   else root.OdsCells = api;
-})(typeof globalThis !== "undefined" ? globalThis : this, function () {
+})(typeof globalThis !== "undefined" ? globalThis : this, function (CellPack) {
   "use strict";
 
   const TABLE = "<table:table ";
@@ -15,16 +16,7 @@
   const CELL = "<table:table-cell";
   const PLAIN_END = "</text:p></table:table-cell>";
   const NUMBERS = new Set(["float", "percentage", "currency"]);
-  const names = [];
-
-  function columnName(index) {
-    if (!names[index]) {
-      let name = "";
-      for (let value = index + 1; value > 0; value = Math.floor((value - 1) / 26)) name = String.fromCharCode(65 + ((value - 1) % 26)) + name;
-      names[index] = name;
-    }
-    return names[index];
-  }
+  const { columnName } = CellPack;
 
   /** The kind and style of a cell with these attributes, or null when there is more to it. */
   function kindOf(attributes) {
@@ -117,7 +109,8 @@
                   if (run && runStyle !== kind.style) endRun();
                   runStyle = kind.style;
                   run += 1;
-                  table.keys.push(columnName(c) + (r + 1));
+                  table.rows.push(r);
+                  table.cols.push(c);
                   table.cells.push(kind.type === "string" ? { t: "s", v: text, w: text }
                     : { t: "n", v: number, w: text });
                   table.styles.push(like);
@@ -156,7 +149,7 @@
       const end = content.indexOf("</table:table>", start);
       if (end < 0) return null;
       out.push(content.slice(at, start));
-      const table = { keys: [], cells: [], styles: [], samples: new Map(), top: Infinity, left: Infinity, bottom: -1, right: -1 };
+      const table = { rows: [], cols: [], cells: [], styles: [], samples: new Map(), top: Infinity, left: Infinity, bottom: -1, right: -1 };
       tables.push(table);
       let place = start;
       let r = 0;
@@ -221,38 +214,16 @@
       for (const [style, address] of table.samples) formats.set(style, workbook.Sheets[workbook.SheetNames[index]][address]?.z);
     });
     tables.forEach((table, index) => {
-      if (!table.keys.length) return;
+      if (!table.cells.length) return;
       const name = workbook.SheetNames[index];
-      const old = workbook.Sheets[name];
-      const rest = Object.keys(old).filter((key) => key[0] !== "!");
-      const sheet = {};
-      let next = 0;
-      let waiting = rest.length ? utils.decode_cell(rest[0]) : null;
-      // Both lists go row by row, and so does the sheet that they make.
-      table.keys.forEach((key, place) => {
-        if (waiting) {
-          const { r, c } = utils.decode_cell(key);
-          while (waiting && (waiting.r < r || (waiting.r === r && waiting.c < c))) {
-            sheet[rest[next]] = old[rest[next]];
-            next += 1;
-            waiting = next < rest.length ? utils.decode_cell(rest[next]) : null;
-          }
-        }
+      const cellAt = (place) => {
         const cell = table.cells[place];
         const format = formats.get(table.styles[place]);
         if (format) cell.z = format;
-        sheet[key] = cell;
-      });
-      for (; next < rest.length; next += 1) sheet[rest[next]] = old[rest[next]];
-      for (const key of Object.keys(old)) if (key[0] === "!") sheet[key] = old[key];
-      const area = { s: { r: table.top, c: table.left }, e: { r: table.bottom, c: table.right } };
-      if (rest.length && old["!ref"]) {
-        const known = utils.decode_range(old["!ref"]);
-        area.s = { r: Math.min(area.s.r, known.s.r), c: Math.min(area.s.c, known.s.c) };
-        area.e = { r: Math.max(area.e.r, known.e.r), c: Math.max(area.e.c, known.e.c) };
-      }
-      sheet["!ref"] = utils.encode_range(area);
-      workbook.Sheets[name] = sheet;
+        return cell;
+      };
+      const area = { s: { r: table.top, c: table.left }, e: { r: table.bottom, c: table.right }, exact: true };
+      workbook.Sheets[name] = CellPack.merge(workbook.Sheets[name], table.rows, table.cols, cellAt, area, utils);
     });
     return true;
   }

@@ -1,14 +1,15 @@
 // Draws the shapes of Office drawings as SVG. A shape has a kind, which is the name of a preset
 // shape in XLSX files, or a path of its own; a fill and a line color or ""; and the width of the
-// line in pixels. It may also have a gradient, a dashed line, ends with arrowheads, and flips.
+// line in pixels. It may also have a gradient, a dashed line, ends with arrowheads, and flips, and
+// the fills and effects of shape-effects.js.
 // Loaded as a classic script in the browser and as CommonJS from node:test. The worker loads it
-// without shape-presets.js, since it only needs NUMBERS.
+// without shape-presets.js and shape-effects.js, since it only needs NUMBERS.
 (function (root, factory) {
   const node = typeof module === "object" && module.exports;
-  const api = factory((node ? require("./shape-presets.js") : root.ShapePresets) || {});
+  const api = factory((node ? require("./shape-presets.js") : root.ShapePresets) || {}, node ? require("./shape-effects.js") : root.ShapeEffects);
   if (node) module.exports = api;
   else root.ShapeView = api;
-})(typeof globalThis !== "undefined" ? globalThis : this, function (ShapePresets) {
+})(typeof globalThis !== "undefined" ? globalThis : this, function (ShapePresets, ShapeEffects) {
   "use strict";
 
   const DEGREE = 60000;
@@ -191,6 +192,17 @@
     return [Math.max(0.01, width - thick), Math.max(0.01, height - thick), thick];
   }
 
+  /** The color of the sides of a shape with depth. */
+  const dark = (ink) => (color(ink) === "none" ? "#808080" : `#${[1, 3, 5].map((at) => Math.round(parseInt(ink.slice(at, at + 2), 16) * 0.65).toString(16).padStart(2, "0")).join("")}`);
+
+  /** The lines of a form as the text of SVG paths, one for each line that starts anew. */
+  function outlines(shape, w, h) {
+    const form = shape.path || preset(shape.kind);
+    if (!form) return [];
+    const get = numbersOf(form, adjustsOf(shape, w, h), w, h);
+    return form.paths.flatMap((path) => pathText(path, get, w, h).match(/M[^M]+/g) || []);
+  }
+
   function svg(shape, width, height) {
     const form = shape.path || preset(shape.kind);
     if (!form) return "";
@@ -199,8 +211,9 @@
     const id = `shape-${count += 1}`;
     const line = color(shape.line);
     const stops = shape.gradient?.stops?.length > 1 && color(shape.fill) !== "none";
-    const fill = stops ? `url(#${id}-fill)` : color(shape.fill);
-    const defs = [stops ? gradientOf(shape.gradient, `${id}-fill`, w, h) : ""];
+    const special = ShapeEffects.fillOf(shape, `${id}-fill`, w, h);
+    const fill = stops || special ? `url(#${id}-fill)` : color(shape.fill);
+    const defs = [special || (stops ? gradientOf(shape.gradient, `${id}-fill`, w, h) : "")];
     const ends = ["start", "end"].map((side) => {
       const end = shape[side] && line !== "none" ? endOf(shape[side], `${id}-${side}`, line, thick) : "";
       defs.push(end);
@@ -218,10 +231,12 @@
     // Trapezoids of XLS files have their long side at the top.
     const flipV = Boolean(shape.flipV) !== Boolean(shape.old && shape.kind === "trapezoid");
     const flips = [shape.flipH ? `translate(${round(w)} 0) scale(-1 1)` : "", flipV ? `translate(0 ${round(h)}) scale(1 -1)` : ""].join(" ").trim();
-    const defined = defs.join("");
+    const inner = `<g${flips && ` transform="${flips}"`} fill="${fill}"` +
+      `${shape.opacity < 1 ? ` fill-opacity="${round(shape.opacity)}"` : ""} stroke="${line}" stroke-width="${thick}"${shape.dashed ? ` stroke-dasharray="${round(thick * 4)} ${round(thick * 3)}"` : ""}>${body}</g>`;
+    const done = ShapeEffects.apply(shape, id, w, h, inner, dark(color(shape.fill) === "none" ? line : shape.fill));
+    const defined = defs.join("") + done.defs;
     return `<svg xmlns="http://www.w3.org/2000/svg" width="${round(width)}" height="${round(height)}" aria-hidden="true">${defined && `<defs>${defined}</defs>`}` +
-      `<g transform="translate(${thick / 2} ${thick / 2})${flips && ` ${flips}`}" fill="${fill}"` +
-      `${shape.opacity < 1 ? ` fill-opacity="${round(shape.opacity)}"` : ""} stroke="${line}" stroke-width="${thick}"${shape.dashed ? ` stroke-dasharray="${round(thick * 4)} ${round(thick * 3)}"` : ""}>${body}</g></svg>`;
+      `<g transform="translate(${thick / 2} ${thick / 2})">${done.body}</g></svg>`;
   }
 
   /** The room for text inside a shape, as the distances { left, top, right, bottom } from its edges in pixels. */
@@ -237,5 +252,5 @@
     return fits ? room : { left: 0, top: 0, right: 0, bottom: 0 };
   }
 
-  return { svg, textRoom, known, NUMBERS };
+  return { svg, textRoom, outlines, known, NUMBERS };
 });

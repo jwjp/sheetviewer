@@ -350,6 +350,8 @@
     let outline = "";
     let drawing = "";
     const tables = [];
+    const sparklines = [];
+    let inSparklines = false;
     let row = -1;
     let col = -1;
     let line = null;
@@ -440,6 +442,41 @@
       })}>${formulas.map((item, index) => (item ? `<formula${index + 1}>${escape(item)}</formula${index + 1}>` : "")).join("")}</dataValidation>`);
     }
 
+    /** The places and the formula at the start of the records that Excel 2010 added. */
+    const newer = (from, data) => {
+      const flags = from.long();
+      const areas = [];
+      const formulas = [];
+      // References of the third kind come first and never belong to these records.
+      if (flags & 1) return { areas, formulas, known: false };
+      if (flags & 2) for (let left = from.long(); left > 0; left -= 1) {
+        from.skip(4);
+        areas.push(...from.ranges());
+      }
+      if (flags & 4) for (let left = from.long(); left > 0; left -= 1) {
+        from.skip(4);
+        const [size, more] = [from.long(), from.long()];
+        formulas.push(BinaryFormula.read(data, from.skip(size), size, { wide: true, origin: { r: 0, c: 0 }, sheetOf, nameOf }));
+        from.skip(more);
+      }
+      if (flags & 8) from.text();
+      return { areas, formulas, known: true };
+    };
+
+    function startSparklines(from, data) {
+      if (!newer(from, data).known) return "";
+      const flags = from.word();
+      const has = (bit) => Boolean(flags & (1 << bit));
+      const colors = ["Series", "Negative", "Axis", "Markers", "First", "Last", "High", "Low"].map((name) => `<color${name}${from.color()}/>`).join("");
+      const [high, low, weight, type] = [from.double(), from.double(), from.double(), from.long()];
+      const limit = (own, shared) => (has(shared) ? "group" : has(own) ? "individual" : "custom");
+      return `<sparklineGroup${attributes({
+        type: ["line", "column", "stacked"][type], displayEmptyCellsAs: ["zero", "gap", "span"][(flags >> 1) & 3], lineWeight: weight,
+        markers: has(3), high: has(4), low: has(5), first: has(6), last: has(7), negative: has(8), displayXAxis: has(9), rightToLeft: has(15),
+        maxAxisType: limit(11, 13), minAxisType: limit(12, 14), manualMax: high, manualMin: low,
+      })}>${colors}<sparklines>`;
+    }
+
     eachRecord(content, (kind, from, data) => {
       if (kind === 0) {
         endRow();
@@ -513,13 +550,24 @@
       } else if (kind === 564 && rule) rule.parts.push(`<color${from.color()}/>`);
       else if (kind === 64) check(from, data);
       else if (kind === 661) tables.push(`<tablePart${attributes({ "r:id": from.text() })}/>`);
-      else if (kind === 550) drawing = `<drawing${attributes({ "r:id": from.text() })}/>`;
+      else if (kind === 1041) {
+        const start = startSparklines(from, data);
+        inSparklines = Boolean(start);
+        if (start) sparklines.push(start);
+      } else if (kind === 1042 && inSparklines) {
+        sparklines.push("</sparklines></sparklineGroup>");
+        inSparklines = false;
+      } else if (kind === 1043 && inSparklines) {
+        const { areas: [area], formulas: [source] } = newer(from, data);
+        if (area && source) sparklines.push(`<sparkline><f>${escape(source)}</f><sqref>${areaOf(area)}</sqref></sparkline>`);
+      } else if (kind === 550) drawing = `<drawing${attributes({ "r:id": from.text() })}/>`;
     });
     endRow();
     return `<worksheet ${NAMESPACES}>${outline}<sheetViews>${views.map(({ selected, pane }) =>
       `<sheetView${attributes({ tabSelected: selected })}>${pane}</sheetView>`).join("")}</sheetViews>` +
       `<cols>${columns.join("")}</cols><sheetData>${cells.join("")}</sheetData>${filter.join("")}${rules.join("")}` +
-      `<dataValidations>${checks.join("")}</dataValidations>${drawing}<tableParts>${tables.join("")}</tableParts></worksheet>`;
+      `<dataValidations>${checks.join("")}</dataValidations>${drawing}<tableParts>${tables.join("")}</tableParts>` +
+      `${sparklines.length ? `<extLst><ext><sparklineGroups>${sparklines.join("")}${inSparklines ? "</sparklines></sparklineGroup>" : ""}</sparklineGroups></ext></extLst>` : ""}</worksheet>`;
   }
 
   /** Adds the XML parts to the files of a workbook that SheetJS read with `bookFiles`. */

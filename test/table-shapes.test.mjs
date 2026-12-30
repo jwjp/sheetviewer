@@ -183,3 +183,52 @@ test("sparklines mark their points, share limits, and run backwards", () => {
   const tall = (look) => Number(/height="([\d.]+)"/.exec(ChartView.sparkline({ kind: "column", ...look }, [5]))[1]);
   assert.ok(tall({ low: 0, high: 10 }) < tall({}) * 0.6);
 });
+
+test("effects, pattern and picture fills, bent words, and absolute places of XLSX files are read", () => {
+  const A = "http://schemas.openxmlformats.org/drawingml/2006/main";
+  const X = "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing";
+  const place = "<xdr:from><xdr:col>1</xdr:col><xdr:row>1</xdr:row></xdr:from><xdr:to><xdr:col>3</xdr:col><xdr:row>4</xdr:row></xdr:to>";
+  const shape = (inside, more = "") => `<xdr:twoCellAnchor>${place}<xdr:sp><xdr:spPr><a:prstGeom prst="rect"/>${inside}</xdr:spPr>${more}</xdr:sp></xdr:twoCellAnchor>`;
+  const color = (value) => `<a:srgbClr val="${value}"/>`;
+  const red = `<a:solidFill>${color("FF0000")}</a:solidFill>`;
+  const book = workbook('<sheetData/><drawing r:id="d1"/>', {
+    "xl/worksheets/_rels/sheet1.xml.rels": `<Relationships ${RELS}><Relationship Id="d1" Type="${DOC}/drawing" Target="../drawings/drawing1.xml"/></Relationships>`,
+    "xl/drawings/_rels/drawing1.xml.rels": `<Relationships ${RELS}><Relationship Id="p1" Type="${DOC}/image" Target="../media/image1.png"/></Relationships>`,
+    "xl/media/image1.png": "png",
+    "xl/drawings/drawing1.xml": `<xdr:wsDr xmlns:xdr="${X}" xmlns:a="${A}" xmlns:r="${DOC}">
+      ${shape(`${red}<a:effectLst><a:glow rad="95250">${color("00FF00")}</a:glow><a:outerShdw blurRad="19050" dist="95250" dir="0">${color("0000FF")}</a:outerShdw><a:softEdge rad="9525"/></a:effectLst>`)}
+      ${shape(`<a:pattFill prst="lgCheck"><a:fgClr>${color("112233")}</a:fgClr><a:bgClr>${color("FFFFFF")}</a:bgClr></a:pattFill>`)}
+      ${shape('<a:blipFill><a:blip r:embed="p1"/><a:stretch><a:fillRect/></a:stretch></a:blipFill>')}
+      ${shape(`${red}<a:scene3d><a:camera prst="isometricLeftDown"/></a:scene3d><a:sp3d extrusionH="95250"/>`)}
+      ${shape(red, `<xdr:txBody><a:bodyPr><a:prstTxWarp prst="textWave1"/></a:bodyPr><a:p><a:r><a:rPr sz="2000"/><a:t>Wave</a:t></a:r></a:p></xdr:txBody>`)}
+      <xdr:absoluteAnchor><xdr:pos x="952500" y="1905000"/><xdr:ext cx="95250" cy="95250"/><xdr:sp><xdr:spPr><a:prstGeom prst="rect"/>${red}</xdr:spPr></xdr:sp></xdr:absoluteAnchor></xdr:wsDr>`,
+  });
+  const items = data(CellObjects.extract(book).sheets)[0].stacked;
+  const [effects, pattern, picture, deep] = items.map((item) => item.shape);
+  assert.deepEqual([effects.shadow.color.toLowerCase(), Math.round(effects.shadow.dx), Math.round(effects.shadow.dy)], ["#0000ff", 10, 0]);
+  assert.deepEqual([effects.glow.color.toLowerCase(), effects.glow.radius, effects.soft], ["#00ff00", 10, 1]);
+  assert.deepEqual([pattern.pattern.kind, pattern.pattern.front], ["lgCheck", "#112233"]);
+  assert.match(picture.picture.url, /^blob:/);
+  assert.equal(deep.depth, 10);
+  assert.equal(items[4].bend.name, "textWave1");
+  assert.deepEqual([items[5].colOff, items[5].rowOff], [952500, 1905000]);
+  for (const look of [effects, pattern, picture, deep]) {
+    const drawn = ShapeView.svg(look, 100, 40);
+    assert.ok(drawn && !/NaN|undefined/.test(drawn), drawn);
+  }
+  assert.match(ShapeView.svg(effects, 100, 40), /<filter/);
+  assert.match(ShapeView.svg(pattern, 100, 40), /<pattern/);
+  assert.match(ShapeView.svg(picture, 100, 40), /<image/);
+});
+
+test("nothing from a file gets into the drawing of effects as markup", () => {
+  const evil = '"><script>';
+  const look = {
+    kind: "rect", fill: "#ff0000", line: "", shadow: { color: evil, opacity: evil, dx: evil, dy: NaN, blur: Infinity }, glow: { color: evil, opacity: 1, radius: 1e9 },
+    pattern: { kind: "constructor", front: evil, back: evil }, view: { lat: evil, lon: Infinity, rev: NaN }, depth: 1e9, sides: evil,
+  };
+  for (const more of [{}, { pattern: undefined, picture: { url: evil } }, { pattern: undefined, hatch: { turns: [evil], gap: NaN, ink: evil, back: evil } }, { pattern: { dots: evil } }]) {
+    const drawn = ShapeView.svg({ ...look, ...more }, 100, 40);
+    assert.ok(drawn && !drawn.includes("<script") && !/NaN|undefined|Infinity/.test(drawn), drawn);
+  }
+});

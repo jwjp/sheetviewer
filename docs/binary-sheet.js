@@ -6,10 +6,10 @@
   const part = (file, name) => (node ? require(file) : root[name]);
   const api = factory(part("./legacy-styles.js", "LegacyStyles"), part("./xls-rules.js", "XlsRules"), part("./xlsb-parts.js", "XlsbParts"),
     part("./xls-objects.js", "XlsObjects"),
-    part("./ods-parts.js", "OdsParts"), part("./ods-cells.js", "OdsCells"), part("./vendor/xlsx.full.min.js", "XLSX"));
+    part("./ods-parts.js", "OdsParts"), part("./ods-cells.js", "OdsCells"), part("./xls-cells.js", "XlsCells"), part("./vendor/xlsx.full.min.js", "XLSX"));
   if (node) module.exports = api;
   else root.BinarySheet = api;
-})(typeof globalThis !== "undefined" ? globalThis : this, function (LegacyStyles, XlsRules, XlsbParts, XlsObjects, OdsParts, OdsCells, XLSX) {
+})(typeof globalThis !== "undefined" ? globalThis : this, function (LegacyStyles, XlsRules, XlsbParts, XlsObjects, OdsParts, OdsCells, XlsCells, XLSX) {
   "use strict";
 
   const MAX_REPEAT = 100000;
@@ -119,13 +119,19 @@
   }
 
   function applyBiff(workbook) {
+    if (workbook?.xlsContent) {
+      applyHints(workbook, biffHints(workbook.xlsContent));
+      applyBiffStyles(workbook, workbook.xlsContent);
+      return;
+    }
     const paths = workbook?.cfb?.FullPaths || [];
     const find = (name) => paths.findIndex((path) => path.toLowerCase().split("/").pop() === name);
     const index = find("workbook") >= 0 ? find("workbook") : find("book");
     const content = workbook?.cfb?.FileIndex?.[index]?.content;
     if (!content) return;
-    applyHints(workbook, biffHints(content));
-    applyBiffStyles(workbook, bytesOf(content));
+    const data = bytesOf(content);
+    applyHints(workbook, biffHints(data));
+    applyBiffStyles(workbook, data);
   }
 
   function attr(node, name) {
@@ -312,6 +318,7 @@
   const ODS_PARTS = ["META-INF/manifest.xml", "content.xml", "styles.xml", "meta.xml"];
   // Below this many letters SheetJS alone is fast enough.
   const LONG_ODS = 1000000;
+  const LONG_XLS = 500000;
 
   /** Reads an ODS file with many plain cells in two steps, or returns null when that does not help. */
   async function readLongOds(input, options, shortest = LONG_ODS) {
@@ -329,11 +336,28 @@
     return workbook;
   }
 
-  /** Reads a workbook with SheetJS. */
+  /** Reads an XLS file with many plain cells in two steps, or returns null when that does not help. */
+  function readLongXls(input, options, shortest = LONG_XLS) {
+    const streams = XlsCells.streams(bytesOf(input));
+    const content = streams?.get("Workbook");
+    if (!content || content.length < shortest) return null;
+    const found = XlsCells.split(content);
+    if (!found?.count) return null;
+    const { CFB } = XLSX;
+    const file = CFB.utils.cfb_new();
+    CFB.utils.cfb_add(file, "/Workbook", found.data);
+    for (const [name, data] of streams) if (name.endsWith("SummaryInformation")) CFB.utils.cfb_add(file, `/${name}`, data);
+    const workbook = XLSX.read(CFB.write(file, { type: "array" }), { ...options, bookFiles: false, type: "array" });
+    if (!XlsCells.join(workbook, found, XLSX)) return null;
+    workbook.xlsContent = content;
+    return workbook;
+  }
+
+  /** Reads a workbook with SheetJS. The cells of large sheets are packed, so CellPack.unpack comes next. */
   async function read(input, options, kind) {
-    if (kind === "ods") {
+    if (kind === "ods" || kind === "xls") {
       try {
-        const workbook = await readLongOds(input, options);
+        const workbook = kind === "ods" ? await readLongOds(input, options) : readLongXls(input, options);
         if (workbook) return workbook;
       } catch (error) {
         // SheetJS reads the whole file, and its message tells what is wrong with it.
@@ -351,7 +375,7 @@
     if (!content) return;
     applyOdsStyles(workbook, content, shared);
     applyOdsHints(workbook, odsSheetHints(content, settings));
-    const paths = OdsParts.neededPaths(content);
+    const paths = OdsParts.neededPaths(content, shared);
     const [body] = Array.from(content.getElementsByTagName("*")).filter((node) => node.localName === "spreadsheet");
     const tables = Array.from(body?.childNodes || []).filter((node) => node.localName === "table");
     const { sheets, pictures } = OdsParts.objectsOf(tables, await zipFiles(input, paths), parseXml, LegacyStyles.odsStyleBook(content, shared));
@@ -375,7 +399,7 @@
       console.warn("Failed to read hidden rows, frozen panes, or formatting:", error);
     }
     // Nothing uses these, and they take time to hand over from the worker.
-    if (workbook) for (const part of ["cfb", "Strings", "Preamble"]) delete workbook[part];
+    if (workbook) for (const part of ["cfb", "xlsContent", "Strings", "Preamble"]) delete workbook[part];
     return workbook;
   }
 
@@ -386,6 +410,7 @@
     applyOdsHints,
     read,
     readLongOds,
+    readLongXls,
     prepare,
     zipText,
   };

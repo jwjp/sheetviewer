@@ -188,3 +188,52 @@ test("tables of XLSB files keep their area and style", () => {
   assert.match(text("xl/worksheets/sheet1.xml"), /<tablePart [^>]*"rId1"/);
   assert.match(text("xl/worksheets/_rels/sheet1.xml.rels"), /tables\/table1\.xml/);
 });
+
+test("sparklines of XLSB files keep their colors, limits, and cells", () => {
+  const color = (red, green, blue) => rgb(red, green, blue);
+  const flags = (2 << 1) | (1 << 4) | (1 << 8) | (1 << 13);
+  const group = part(1041, longs(0), words(flags), color(1, 2, 3), color(255, 0, 0), ...Array.from({ length: 6 }, () => color(0, 0, 0)), doubles(0, 0, 1.5), longs(1));
+  const area = Buffer.concat([bytes(0x25), longs(0, 0), words(0, 2)]);
+  const line = part(1043, longs(2 | 4), longs(1), longs(0), longs(1), longs(4, 4, 3, 3), longs(1), longs(0), longs(area.length, 0), area);
+  const files = {
+    "xl/workbook.bin": { content: part(156, longs(0, 1), wide("rId1"), wide("S")) },
+    "xl/_rels/workbook.bin.rels": { content: '<Relationship Id="rId1" Target="worksheets/sheet1.bin"/>' },
+    "xl/worksheets/sheet1.bin": { content: Buffer.concat([group, line, part(1042)]) },
+  };
+  addParts(files);
+  const xml = String(files["xl/worksheets/sheet1.xml"].content);
+  assert.match(xml, /<sparklineGroup type="column" displayEmptyCellsAs="span" lineWeight="1.5"[^>]*high="1"[^>]*negative="1"[^>]*maxAxisType="group" minAxisType="custom"/);
+  assert.match(xml, /<colorSeries rgb="FF010203"\/><colorNegative rgb="FFff0000"\/>/i);
+  assert.match(xml, /<sparkline><f>\$A\$1:\$C\$1<\/f><sqref>D5<\/sqref><\/sparkline><\/sparklines><\/sparklineGroup>/);
+});
+
+test("shadows, depth, patterns, and bent words of XLS files are read", () => {
+  const short = (id, value) => Buffer.concat([words(id), longs(value)]);
+  const read = (number, count, ...properties) => {
+    const drawn = shape(0xf004, 0, shape(0xf00a, number, longs(1, 0)), shape(0xf00b, count, ...properties), shape(0xf010, 0, words(0, 1, 0, 2, 0, 3, 0, 5, 0)), shape(0xf011, 0));
+    return collect(XlsObjects.collector, [[0xec, drawn], [0x5d, words(0x15, 18, 30, 1)]], { fontOf: () => null }, [dots]).items[0];
+  };
+  const rows = [0xff, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80];
+  const dib = Buffer.concat([longs(40, 8, 8), words(1, 1), Buffer.alloc(24), longs(0xffffff, 0), ...rows.reverse().map((row) => bytes(row ^ 255, 0, 0, 0))]);
+  const dots = { type: "dib", data: new Uint8Array(dib) };
+  const shadow = read(1, 5, short(0x181, 0x0000ff), short(0x201, 0x00ff00), short(0x205, 19050), short(0x206, 9525), short(0x23f, 0x20002)).shape;
+  assert.deepEqual([shadow.fill, shadow.shadow.color, shadow.shadow.dx, shadow.shadow.dy], ["#ff0000", "#00ff00", 2, 1]);
+  const deep = read(1, 3, short(0x285, 95250), short(0x2bf, 0x80008), short(0x2c0, 30 * 65536)).shape;
+  assert.deepEqual([deep.depth, deep.view.lon], [10, 30]);
+  const pattern = read(1, 4, short(0x180, 1), short(0x181, 0x0000ff), short(0x183, 0xffffff), short(0x186, 1)).shape.pattern;
+  assert.equal(pattern.front, "#ff0000");
+  assert.match(pattern.dots, /^(ff80808080808080|007f7f7f7f7f7f7f)$/);
+  const text = Buffer.from("Wave\0", "utf16le");
+  const waved = read(156, 3, short(0x80c0, text.length), short(0x181, 0x0000ff), short(0xc3, 24 * 65536), text);
+  assert.deepEqual([waved.type, waved.text, waved.runs[0].size, waved.bend.number], ["text", "Wave", 24, 156]);
+});
+
+test("a list of an XLS shape whose size leaves out its first bytes is read whole", () => {
+  const short = (id, value) => Buffer.concat([words(id), longs(value)]);
+  const points = Buffer.concat([words(3, 3, 4), words(0, 0, 100, 0, 100, 50)]);
+  const steps = Buffer.concat([words(4, 4, 2), words(0x4000, 0x0002, 0x6001, 0x8000)]);
+  const properties = Buffer.concat([short(0x8145, points.length - 6), short(0x8146, steps.length - 6), short(0x181, 0x0000ff), points, steps]);
+  const drawn = shape(0xf004, 0, shape(0xf00a, 0, longs(1, 0)), shape(0xf00b, 3, properties), shape(0xf010, 0, words(0, 1, 0, 2, 0, 3, 0, 5, 0)), shape(0xf011, 0));
+  const { items } = collect(XlsObjects.collector, [[0xec, drawn], [0x5d, words(0x15, 18, 30, 1)]], { fontOf: () => null }, []);
+  assert.deepEqual(items[0].shape.path.paths[0].commands, [["M", 0, 0], ["L", 100, 0], ["L", 100, 50], ["Z"]]);
+});

@@ -4058,7 +4058,22 @@
     event.preventDefault();
     dragDepth = 0;
     elements.dragOverlay.classList.add("hidden");
-    openFile(event.dataTransfer?.files?.[0]);
+    openDropped(event.dataTransfer?.files?.[0]);
+  });
+
+  // The app can find out where a dropped file is, which it needs to list it, to
+  // read it again, and to open it again after an update.
+  let droppedFile = null;
+  function openDropped(file) {
+    const shell = tauriInvoke && window.chrome?.webview;
+    if (!file || !shell?.postMessageWithAdditionalObjects) return openFile(file);
+    droppedFile = file;
+    // Only text gets past the handler that Tauri has for these messages.
+    shell.postMessageWithAdditionalObjects("drop", [file]);
+  }
+  window.addEventListener("shelldrop", ({ detail: path }) => {
+    if (path) droppedFile.sheetviewPath = path;
+    openFile(droppedFile);
   });
 
   async function openStartupFile() {

@@ -4,6 +4,12 @@
 
 ## Unreleased
 
+## 0.1.39 — Files stay open through an update
+
+- Open the files of every window again after an update. This works for updates installed from this version on.
+- List files that were dropped on the Windows app in the recent files, and let **F5** read them again.
+- Keep the list of recent files whole when several windows open at once.
+
 ## 0.1.38 — Shape effects, WordArt, and faster XLS files
 
 - Draw shadows, glows, soft edges, reflections, bevels, and shapes with depth in XLSX, XLSM, and XLSB files. XLS and ODS files show the effects that they can hold.

@@ -95,6 +95,13 @@ test("sparklines are read and drawn", () => {
   assert.match(drawn, /fill="#FF0000"/);
   assert.equal(ChartView.sparkline({ kind: "line" }, [1, null, 2, 3]).match(/M/g).length, 2);
   assert.equal(ChartView.sparkline({ kind: "line" }, [null]), "");
+  // With days, points stand at their place in time, also when the file lists them out of order.
+  const path = (look, values) => /<path d="([^"]+)" fill/.exec(ChartView.sparkline({ kind: "line", ...look }, values))[1].match(/[ML][\d.]+/g).join(" ");
+  assert.equal(path({ dates: [100, 101, 104] }, [1, 2, 3]), "M2 L26 L98");
+  assert.equal(path({ dates: [104, 100, 101, null] }, [3, 1, 2, 9]), "M2 L26 L98");
+  assert.equal(path({ dates: [100, 101, 104], backwards: true }, [1, 2, 3]), "M2 L74 L98");
+  const columns = ChartView.sparkline({ kind: "column", dates: [100, 101, 104] }, [1, 2, 3]).match(/ x="[\d.]+"|<rect x="[\d.]+"/g).map((text) => Number(/[\d.]+/.exec(text)[0]));
+  assert.deepEqual(columns, [2, 22, 82]);
 });
 
 test("shapes are drawn in their form and color, and nothing else gets into the drawing", () => {

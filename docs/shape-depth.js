@@ -56,15 +56,11 @@
     };
   }
 
-  /** The front as a CSS transform around its top left corner, or "" when it lies flat. */
+  /** The front as a CSS transform around its middle, or "" when it lies flat. */
   function transformOf(shape, w, h) {
     const { across, down, eye } = frameOf(shape, w, h);
-    const start = [0, 1, 2].map((axis) => -(across[axis] * w + down[axis] * h) / 2);
-    const column = (axis, last) => {
-      const weight = last - (eye ? axis[2] / eye : 0);
-      return [axis[0] + (w / 2) * weight, axis[1] + (h / 2) * weight, 0, weight];
-    };
-    const values = [...column(across, 0), ...column(down, 0), 0, 0, 1, 0, ...column(start, 1)];
+    const column = ([x, y, z]) => [x, y, 0, eye ? -z / eye : 0];
+    const values = [...column(across), ...column(down), 0, 0, 1, 0, 0, 0, 0, 1];
     const flat = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
     if (values.every((value, index) => Math.abs(value - flat[index]) < 1e-6)) return "";
     return `matrix3d(${values.map((value) => Number(value.toFixed(7))).join(", ")})`;
@@ -166,6 +162,11 @@
     const walls = strips.map((strip) => `${text([...strip.near, ...strip.behind])}Z`).join("");
     const hides = turnedAway && far > 0.5;
     if (hides) drawn.push(paint(rear, level(back)));
+    // The front in one color, for browsers that do not move the real one in perspective. Elsewhere it is hidden.
+    else if (/^#[0-9a-f]{6}$/i.test(shape.fill || "") && !(shape.opacity < 1) && !shape.soft) {
+      const plain = lit(shape.fill, slides || !shape.view ? 1 : level(back.map((value) => (turnedAway ? value : -value))), slides ? [1, 1, 1] : tint);
+      drawn.push(`<path d="${front}" fill="${plain}"/>`);
+    }
     return { sides: drawn.join(""), hides, outline: { front, rear: far > 0.5 ? rear : "", walls } };
   }
 

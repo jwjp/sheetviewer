@@ -358,7 +358,9 @@
         .map((name) => [name, ink(name[0].toUpperCase() + name.slice(1)) || ink("Series")]));
       // Charts of one group may share their limits, so each knows what the others show.
       const shared = [];
+      const days = flag("dateAxis") && child(group, "f")?.textContent.trim();
       const look = {
+        ...(days ? { days } : {}),
         kind: { column: "column", stacked: "stacked" }[group.getAttribute("type")] || "line",
         color: ink("Series"), marks, markers: flag("markers") ? ink("Markers") || ink("Series") : null, axis: flag("displayXAxis") ? ink("Axis") || "#808080" : null,
         low: limit("min"), high: limit("max"), sameLow: group.getAttribute("minAxisType") === "group", sameHigh: group.getAttribute("maxAxisType") === "group", shared,

@@ -442,13 +442,25 @@
   /**
    * The small chart inside a cell. `kind` is line, column, or stacked, where stacked only tells
    * gains from losses. `marks` holds the colors of the points that stand out: first, last, high,
-   * low, and negative. The drawing stretches to the size of the cell.
+   * low, and negative. `dates` has a day for every value, which then stands at its place in time.
+   * The drawing stretches to the size of the cell.
    */
-  function sparkline({ kind, color, marks = {}, markers, axis, low, high, width = 0.75, empty = "gap", backwards }, values) {
+  function sparkline({ kind, color, marks = {}, markers, axis, low, high, width = 0.75, empty = "gap", backwards, dates }, values) {
     let points = values.slice(0, MAX_POINTS).map((value) => (Number.isFinite(value) ? value : null));
+    let days = null;
+    if (dates?.some(Number.isFinite)) {
+      const dated = points.map((value, index) => [dates[index], value]).filter(([day]) => Number.isFinite(day)).sort((a, b) => a[0] - b[0]);
+      points = dated.map(([, value]) => value);
+      days = dated.map(([day]) => day);
+    }
     if (!points.some((value) => value != null)) return "";
     if (empty === "zero") points = points.map((value) => value ?? 0);
     if (backwards) points.reverse();
+    // Where each point is, from 0 to 1, and how wide a column may be.
+    const span = days ? days.at(-1) - days[0] : 0;
+    const gap = span ? Math.max(span / MAX_POINTS, days.reduce((least, day, index) => (index && day > days[index - 1] ? Math.min(least, day - days[index - 1]) : least), span)) : 0;
+    const shares = span ? days.map((day) => (backwards ? days.at(-1) - day : day - days[0]) / span) : null;
+    if (backwards) shares?.reverse();
     const numbers = points.filter((value) => value != null);
     const [w, h] = [100, 30];
     const ink = (value, usual) => (/^#[0-9a-f]{6}$/i.test(value || "") ? value : usual);
@@ -466,7 +478,7 @@
     const line = (at) => `<path d="M0 ${round(at)}H${w}" stroke="${ink(axis, "#808080")}" stroke-width="0.75"/>`;
     if (kind === "line") {
       const [min, max] = [low ?? least, high ?? most];
-      const x = (index) => round(points.length > 1 ? 2 + (index / (points.length - 1)) * (w - 4) : w / 2);
+      const x = (index) => round(points.length > 1 ? 2 + (shares ? shares[index] : index / (points.length - 1)) * (w - 4) : w / 2);
       const y = (value) => round(max <= min ? h / 2 : h - 3 - ((Math.max(min, Math.min(max, value)) - min) / (max - min)) * (h - 6));
       if (axis && min < 0 && max > 0) body += line(y(0));
       let open = false;
@@ -492,11 +504,12 @@
       const heights = points.map((value) => (value == null ? 0 : signs ? Math.sign(value) : value));
       const [min, max] = signs ? [-1, 1] : [Math.min(0, low ?? least), Math.max(0, high ?? most)];
       const y = (value) => (max === min ? h - 1 : 1 + ((max - Math.max(min, Math.min(max, value))) / (max - min)) * (h - 2));
-      const step = w / points.length;
+      const step = shares ? w / (span / gap + 1) : w / points.length;
+      const left = (index) => (shares ? shares[index] * (w - step) : index * step);
       heights.forEach((value, index) => {
         if (!value) return;
         const [top, bottom] = [Math.min(y(value), y(0)), Math.max(y(value), y(0))];
-        body += `<rect x="${round(index * step + step * 0.1)}" y="${round(top)}" width="${round(step * 0.8)}" height="${round(Math.max(0.75, bottom - top))}" fill="${inkAt(points[index], index, main)}"/>`;
+        body += `<rect x="${round(left(index) + step * 0.1)}" y="${round(top)}" width="${round(step * 0.8)}" height="${round(Math.max(0.75, bottom - top))}" fill="${inkAt(points[index], index, main)}"/>`;
       });
       if (axis && min < 0 && max > 0) body += line(y(0));
     }

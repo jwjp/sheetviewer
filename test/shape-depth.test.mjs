@@ -9,11 +9,12 @@ const ShapeView = require("../docs/shape-view.js");
 const [W, H] = [120, 80];
 const look = (more) => ({ kind: "rect", fill: "#4472c4", line: "", ...more });
 
-/** Where a CSS matrix3d puts a point of the flat front. */
-function moved(transform, x, y) {
+/** Where a CSS matrix3d around the middle puts a point of the flat front. */
+function moved(transform, left, top) {
+  const [x, y] = [left - W / 2, top - H / 2];
   const m = transform.match(/-?[\d.]+(?:e-?\d+)?/g).slice(1).map(Number);
   const weight = m[3] * x + m[7] * y + m[15];
-  return [(m[0] * x + m[4] * y + m[12]) / weight, (m[1] * x + m[5] * y + m[13]) / weight];
+  return [W / 2 + (m[0] * x + m[4] * y + m[12]) / weight, H / 2 + (m[1] * x + m[5] * y + m[13]) / weight];
 }
 
 test("words and sides agree on where the front of a turned shape is", () => {

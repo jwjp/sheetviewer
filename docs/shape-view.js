@@ -351,7 +351,7 @@
       `<g transform="translate(${thick / 2} ${thick / 2})">${content}</g></svg>`;
     if (!done.front) return drawing(defs.join("") + done.defs, done.body);
     const { transform } = done.front;
-    return drawing(done.defs, done.body) + drawing(defs.join("") + done.front.defs, done.front.body, transform && ` style="transform-origin:0 0;transform:${transform}"`);
+    return drawing(done.defs, done.body) + drawing(defs.join("") + done.front.defs, done.front.body, transform && ` style="transform:${transform}"`);
   }
 
   /** The room for text inside a shape, as the distances { left, top, right, bottom } from its edges in pixels. */

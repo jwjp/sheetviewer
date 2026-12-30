@@ -4,6 +4,16 @@
 
 ## Unreleased
 
+## 0.1.40 — Real depth, more XLS shapes, and files that did not open
+
+- Draw shapes with depth in perspective: what is far away is smaller, every side has its own light, and the text lies on the front. Rounded edges follow their form and material, and light rigs, contours, and the angle of the camera count.
+- Draw XLS shapes whose form is written as formulas, with their arcs, adjustments, and the place of their text. They were rectangles or missing.
+- Show the soft edges, rounded edges, and depth of shapes in XLS files that Excel 2007 or later saved. Excel keeps them next to the older form.
+- Open files that were refused or never finished loading: XLSX files with empty parts of unknown length, ODS files without styles, XLSB files with records of other programs, and XLS files with unusual themes or formulas.
+- Open ODS files with the Blowfish protection of OpenOffice before 3.4, and Office files protected with DES, Triple DES, RC2, or MD5, when you know the password.
+- Stop reading a file on the page itself after the background worker has run out of memory with it.
+- Place the points of sparklines by their dates when the file asks for it, in XLSX, XLSM, and XLSB files, and read the limits of XLSB sparklines that ONLYOFFICE wrote.
+
 ## 0.1.39 — Files stay open through an update
 
 - Open the files of every window again after an update. This works for updates installed from this version on.

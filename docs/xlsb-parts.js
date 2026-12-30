@@ -464,7 +464,8 @@
     };
 
     function startSparklines(from, data) {
-      if (!newer(from, data).known) return "";
+      const { known, formulas: [days] } = newer(from, data);
+      if (!known) return "";
       const flags = from.word();
       const has = (bit) => Boolean(flags & (1 << bit));
       const colors = ["Series", "Negative", "Axis", "Markers", "First", "Last", "High", "Low"].map((name) => `<color${name}${from.color()}/>`).join("");
@@ -474,8 +475,8 @@
       return `<sparklineGroup${attributes({
         type: ["line", "column", "stacked"][type], displayEmptyCellsAs: ["zero", "gap", "span"][(flags >> 1) & 3], lineWeight: weight,
         markers: has(3), high: has(4), low: has(5), first: has(6), last: has(7), negative: has(8), displayXAxis: has(9), rightToLeft: has(15),
-        maxAxisType: limit(11, 13, high), minAxisType: limit(12, 14, low), manualMax: high, manualMin: low,
-      })}>${colors}<sparklines>`;
+        maxAxisType: limit(11, 13, high), minAxisType: limit(12, 14, low), manualMax: high, manualMin: low, dateAxis: has(0) && days ? 1 : null,
+      })}>${colors}${has(0) && days ? `<f>${escape(days)}</f>` : ""}<sparklines>`;
     }
 
     eachRecord(content, (kind, from, data) => {

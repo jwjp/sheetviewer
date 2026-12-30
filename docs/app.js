@@ -1790,7 +1790,7 @@
         if (item.sameLow) limits.low = item.shared.limits[0];
         if (item.sameHigh) limits.high = item.shared.limits[1];
       }
-      item.markup = window.ChartView.sparkline({ ...item, ...limits }, valuesAt(item.source));
+      item.markup = window.ChartView.sparkline({ ...item, ...limits, ...(item.days ? { dates: valuesAt(item.days) } : {}) }, valuesAt(item.source));
     }
     const graphic = document.createElement("span");
     graphic.className = "cell-sparkline";
@@ -2227,7 +2227,7 @@
         node.append(bent || text);
         // Words on a shape that is seen from the side lie on its front.
         const transform = item.shape?.view && window.ShapeDepth.transformOf(item.shape, box.width, box.height);
-        if (transform) Object.assign(node.lastChild.style, { transform, transformOrigin: "0 0" });
+        if (transform) node.lastChild.style.transform = transform;
         if (item.shape?.view && window.ShapeDepth.frameOf(item.shape, box.width, box.height).back[2] > 0 && item.shape.depth) node.lastChild.hidden = true;
       } else if (item.type === "shape") {
         // Nothing but the drawing.

@@ -334,7 +334,7 @@
     if (on(0x2bf, 8)) {
       const angles = [0x2c1, 0x2c0].map((id) => signed(id, 0) / 65536);
       found.depth = Math.min(400, (signed(0x284, 0) + signed(0x285, 457200)) / 9525);
-      if (angles.some((angle) => Math.abs(angle) > 0.5)) found.view = { lat: -angles[0], lon: angles[1], rev: 0 };
+      if (angles.some((angle) => Math.abs(angle) > 0.5)) found.view = { lat: -angles[0], lon: angles[1], rev: 0, ...(off(0x2ff, 4) ? { distance: Math.abs(signed(0x2ce, 9000000)) / 9525 } : {}) };
       else {
         const [angle, amount] = [(signed(0x2d0, -135 * 65536) / 65536 / 180) * Math.PI, signed(0x2d1, 50) / 100];
         found.view = { slide: [-Math.cos(angle) * amount, Math.sin(angle) * amount] };

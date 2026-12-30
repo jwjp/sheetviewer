@@ -210,6 +210,7 @@ test("effects, pattern and picture fills, bent words, and absolute places of XLS
   assert.deepEqual([pattern.pattern.kind, pattern.pattern.front], ["lgCheck", "#112233"]);
   assert.match(picture.picture.url, /^blob:/);
   assert.equal(deep.depth, 10);
+  assert.equal(deep.view.fov, undefined);
   assert.equal(items[4].bend.name, "textWave1");
   assert.deepEqual([items[5].colOff, items[5].rowOff], [952500, 1905000]);
   for (const look of [effects, pattern, picture, deep]) {

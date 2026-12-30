@@ -15,6 +15,16 @@
   const DEGREE = 60000;
   const FULL = 360 * DEGREE;
   const MAX_COMMANDS = 20000;
+  // How many straight pieces stand for a curve or a quarter of an ellipse where only points will do.
+  const PARTS = 14;
+
+  /** A point of a curve with one or two points that pull on it. */
+  function bent(values, at) {
+    const points = [];
+    for (let index = 0; index < values.length; index += 2) points.push([values[index], values[index + 1]]);
+    while (points.length > 1) points.splice(0, points.length, ...points.slice(1).map((point, index) => point.map((value, axis) => points[index][axis] * (1 - at) + value * at)));
+    return points[0];
+  }
 
   /** The names of the numbers that XLS files and some ODS files have for the same shapes. */
   const NUMBERS = Object.fromEntries((
@@ -94,7 +104,7 @@
   const round = (value) => Math.round(value * 100) / 100;
 
   /** A path of a form as the text of an SVG path, stretched to the size of the shape. */
-  function pathText(path, get, w, h) {
+  function pathText(path, get, w, h, trace = () => {}) {
     const [across, down] = [path.w ? w / path.w : 1, path.h ? h / path.h : 1];
     const [left, top] = [path.x || 0, path.y || 0];
     const parts = [];
@@ -117,12 +127,21 @@
         for (let step = 1; step <= count; step += 1) {
           const at = inner(values[2] + (sweep * step) / count);
           [x, y] = [middleX + rx * Math.cos(at), middleY + ry * Math.sin(at)];
+          for (let part = 1; part <= PARTS; part += 1) {
+            const angle = inner(values[2] + (sweep * (step - 1 + part / PARTS)) / count);
+            trace(middleX + rx * Math.cos(angle), middleY + ry * Math.sin(angle));
+          }
           parts.push(`A${round(rx)} ${round(ry)} 0 0 ${sweep < 0 ? 0 : 1} ${round(x)} ${round(y)}`);
         }
       } else {
         const points = values.map((value, index) => (index % 2 ? (value - top) * down : (value - left) * across));
+        if (letter === "C" || letter === "Q") {
+          const all = [x, y, ...points];
+          for (let part = 1; part <= PARTS; part += 1) trace(...bent(all, part / PARTS));
+        }
         [x, y] = points.slice(-2);
         if (letter === "M") [startX, startY] = [x, y];
+        if (letter === "M" || letter === "L") trace(x, y, letter === "M");
         parts.push(letter + points.map(round).join(" "));
       }
     }
@@ -267,7 +286,25 @@
   }
 
   /** The color of the sides of a shape with depth. */
-  const dark = (ink) => (color(ink) === "none" ? "#808080" : `#${[1, 3, 5].map((at) => Math.round(parseInt(ink.slice(at, at + 2), 16) * 0.65).toString(16).padStart(2, "0")).join("")}`);
+  /** The outlines of what is filled, as { path, lines }: the text of one path, and a list of points for every line. */
+  function edgesOf(form, get, w, h, { flipH, flipV }) {
+    const lines = [];
+    const texts = [];
+    // A form that is not filled anywhere counts with its lines.
+    const filled = form.paths.filter((path) => path.fill !== "none");
+    for (const path of filled.length ? filled : form.paths) {
+      const own = [];
+      const text = pathText(path, get, w, h, (x, y, starts) => {
+        if (starts || !own.length) own.push([]);
+        own.at(-1).push([flipH ? w - x : x, flipV ? h - y : y]);
+      });
+      // Parts that only darken what is there already have no sides of their own.
+      if (!text || texts.includes(text) || (texts.length && SHADES[path.fill])) continue;
+      texts.push(text);
+      lines.push(...own);
+    }
+    return { path: lines.map((line) => `M${line.map((point) => point.map(round).join(" ")).join("L")}Z`).join(""), lines };
+  }
 
   /** The lines of a form as the text of SVG paths, one for each line that starts anew. */
   function outlines(shape, w, h) {
@@ -307,10 +344,14 @@
     const flips = [shape.flipH ? `translate(${round(w)} 0) scale(-1 1)` : "", flipV ? `translate(0 ${round(h)}) scale(1 -1)` : ""].join(" ").trim();
     const inner = `<g${flips && ` transform="${flips}"`} fill="${fill}"` +
       `${shape.opacity < 1 ? ` fill-opacity="${round(shape.opacity)}"` : ""} stroke="${line}" stroke-width="${thick}"${shape.dashed ? ` stroke-dasharray="${round(thick * 4)} ${round(thick * 3)}"` : ""}>${body}</g>`;
-    const done = ShapeEffects.apply(shape, id, w, h, inner, dark(color(shape.fill) === "none" ? line : shape.fill));
-    const defined = defs.join("") + done.defs;
-    return `<svg xmlns="http://www.w3.org/2000/svg" width="${round(width)}" height="${round(height)}" aria-hidden="true">${defined && `<defs>${defined}</defs>`}` +
-      `<g transform="translate(${thick / 2} ${thick / 2})">${done.body}</g></svg>`;
+    const solid = shape.view || shape.bevel || shape.contour;
+    const sides = color(color(shape.fill) === "none" ? line : shape.fill);
+    const done = ShapeEffects.apply(shape, id, w, h, inner, sides === "none" ? "#808080" : sides, solid ? edgesOf(form, get, w, h, { flipH: shape.flipH, flipV }) : undefined);
+    const drawing = (defined, content, style = "") => `<svg xmlns="http://www.w3.org/2000/svg" width="${round(width)}" height="${round(height)}" aria-hidden="true"${style}>${defined && `<defs>${defined}</defs>`}` +
+      `<g transform="translate(${thick / 2} ${thick / 2})">${content}</g></svg>`;
+    if (!done.front) return drawing(defs.join("") + done.defs, done.body);
+    const { transform } = done.front;
+    return drawing(done.defs, done.body) + drawing(defs.join("") + done.front.defs, done.front.body, transform && ` style="transform-origin:0 0;transform:${transform}"`);
   }
 
   /** The room for text inside a shape, as the distances { left, top, right, bottom } from its edges in pixels. */

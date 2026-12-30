@@ -676,14 +676,24 @@
     if (mirror) found.reflection = { start: share(mirror, "stA", 1), end: share(mirror, "endA"), reach: share(mirror, "endPos", 1), gap: pixels(mirror, "dist"), blur: pixels(mirror, "blurRad") };
     const solid = first("sp3d");
     const bevel = child(solid, "bevelT");
-    if (bevel) found.bevel = { w: Number(bevel.getAttribute("w") || 76200) / 9525, h: Number(bevel.getAttribute("h") || 76200) / 9525 };
-    const camera = child(first("scene3d"), "camera");
+    if (bevel) found.bevel = { w: Number(bevel.getAttribute("w") || 76200) / 9525, h: Number(bevel.getAttribute("h") || 76200) / 9525, kind: bevel.getAttribute("prst") || "circle" };
+    const scene = first("scene3d");
+    const lamp = child(scene, "lightRig");
+    if (solid || lamp) {
+      if (lamp) found.light = { rig: lamp.getAttribute("rig") || "threePt", from: lamp.getAttribute("dir") || "t", turn: (Number(child(lamp, "rot")?.getAttribute("rev")) || 0) / 60000 };
+      if (solid?.getAttribute("prstMaterial")) found.material = solid.getAttribute("prstMaterial");
+      const contour = pixels(solid, "contourW");
+      if (contour > 0) found.contour = { width: contour, color: drawnColor(child(solid, "contourClr"), theme).color || "#000000" };
+    }
+    const camera = child(scene, "camera");
     const turned = child(camera, "rot");
     const name = camera?.getAttribute("prst") || "";
     const view = turned ? Object.fromEntries(["lat", "lon", "rev"].map((key) => [key, (Number(turned.getAttribute(key)) || 0) / 60000])) : CAMERAS[name];
     const slide = slideOf(name);
     if (slide || (view && Object.values(view).some((value) => value % 360))) {
-      found.view = slide ? { slide } : view;
+      // Cameras named after a perspective show what is far away smaller. They take in 45 degrees unless the file says otherwise.
+      const fov = (Number(camera.getAttribute("fov")) || 0) / 60000 || (/perspective/i.test(name) ? 45 : 0);
+      found.view = slide ? { slide } : { ...view, ...(fov ? { fov } : {}) };
       const depth = pixels(solid, "extrusionH");
       if (depth > 0) {
         found.depth = depth;

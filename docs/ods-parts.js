@@ -11,6 +11,8 @@
 
   const EMU_PER_POINT = 12700;
   const MAX_POINTS = 1000;
+  // How far away the eye is in LibreOffice, 25 cm, in pixels.
+  const EYE = 945;
   const UNITS = { pt: 1, in: 72, cm: 72 / 2.54, mm: 72 / 25.4, pc: 12, px: 0.75 };
 
   const kids = (node) => Array.from(node?.childNodes || []).filter((child) => child.nodeType === 1);
@@ -518,7 +520,7 @@
       const [lat, lon] = pair("draw:extrusion-rotation-angle", [0, 0]);
       found.depth = Math.min(400, emu((geometry.getAttribute("draw:extrusion-depth") || "").trim().split(/\s+/)[0]) / 9525 || 48);
       const turn = (angle / 180) * Math.PI;
-      found.view = Math.abs(lat) > 0.5 || Math.abs(lon) > 0.5 ? { lat: -lat, lon, rev: 0 } : { slide: [(-Math.cos(turn) * amount) / 100, (Math.sin(turn) * amount) / 100] };
+      found.view = Math.abs(lat) > 0.5 || Math.abs(lon) > 0.5 ? { lat: -lat, lon, rev: 0, ...(geometry.getAttribute("dr3d:projection") === "perspective" ? { distance: EYE } : {}) } : { slide: [(-Math.cos(turn) * amount) / 100, (Math.sin(turn) * amount) / 100] };
       if (geometry.getAttribute("draw:extrusion-color") === "true") found.sides = solid(get("dr3d:extrusion-color") || get("draw:extrusion-color")) || solid(get("draw:secondary-fill-color"));
       if (!found.sides) delete found.sides;
     }

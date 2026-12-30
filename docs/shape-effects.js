@@ -1,12 +1,13 @@
 // What the shapes of Office drawings have beyond a color: patterns, hatches, and pictures as fills,
-// shadows, glows, soft edges, reflections, bevels, and shapes with depth that are seen from the side.
+// shadows, glows, soft edges, and reflections. Depth and rounded edges come from shape-depth.js, and
 // shape-view.js draws the shapes and asks here for the parts. All lengths are pixels.
 // Loaded as a classic script in the browser and as CommonJS from node:test.
 (function (root, factory) {
-  const api = factory();
-  if (typeof module === "object" && module.exports) module.exports = api;
+  const node = typeof module === "object" && module.exports;
+  const api = factory(node ? require("./shape-depth.js") : root.ShapeDepth);
+  if (node) module.exports = api;
   else root.ShapeEffects = api;
-})(typeof globalThis !== "undefined" ? globalThis : this, function () {
+})(typeof globalThis !== "undefined" ? globalThis : this, function (ShapeDepth) {
   "use strict";
 
   const round = (value) => Math.round(value * 100) / 100;
@@ -76,33 +77,6 @@
     return /^(?:blob:|data:image\/)/.test(shape.picture?.url || "") ? pictured(shape.picture, id, w, h) : "";
   }
 
-  // ---- Shapes seen from the side ----
-
-  const DEPTH_STEPS = 60;
-  const FLAT = [1, 0, 0, 1, 0, 0];
-
-  /**
-   * How the front of a shape lies on the screen, as an SVG matrix, and the way that leads to its back.
-   * `view` has the turns `lat`, `lon`, and `rev` in degrees, or `slide`, the way on the screen that one step back takes.
-   * `turn` is how far the shape was turned before that, in degrees.
-   */
-  function tiltOf({ view }, w, h) {
-    if (!view) return { matrix: null, back: [0, 0] };
-    // Where the file turns the shape before it is seen from the side, the page still turns all of it afterwards.
-    const first = (number(view.turn, -3600, 3600) * Math.PI) / 180;
-    const undo = ([x, y]) => [x * Math.cos(first) + y * Math.sin(first), y * Math.cos(first) - x * Math.sin(first)];
-    if (view.slide) return { matrix: null, back: undo(view.slide) };
-    const [lat, lon, rev] = ["lat", "lon", "rev"].map((name) => (number(view[name], -3600, 3600) * Math.PI) / 180);
-    const turn = ([x, y]) => [x * Math.cos(rev) + y * Math.sin(rev), y * Math.cos(rev) - x * Math.sin(rev)];
-    const lean = ([x, y]) => undo(turn([x * Math.cos(lon), x * Math.sin(lon) * Math.sin(lat) + y * Math.cos(lat)]));
-    const across = lean([Math.cos(first), Math.sin(first)]);
-    const down = lean([-Math.sin(first), Math.cos(first)]);
-    const front = undo(turn([-Math.sin(lon), Math.cos(lon) * Math.sin(lat)]));
-    const matrix = [...across, ...down, w / 2 - (across[0] * w + down[0] * h) / 2, h / 2 - (across[1] * w + down[1] * h) / 2];
-    const same = matrix.every((value, index) => Math.abs(value - FLAT[index]) < 0.001);
-    return { matrix: same ? null : matrix.map((value) => Math.round(value * 10000) / 10000), back: front.map((value) => -value) };
-  }
-
   // ---- Effects ----
 
   /** Paints what there is in one color. */
@@ -112,80 +86,80 @@
   };
   const blurred = (radius) => (radius > 0.2 ? `<feGaussianBlur stdDeviation="${round(radius / 2)}"/>` : "");
 
-  /** What lies inside the edge on one side: the shadow of all that is around the shape. */
+  /** The shadow that lies inside the edge. */
   const inside = (ink, opacity, dx, dy, blur, result) =>
     `<feComponentTransfer in="SourceAlpha"><feFuncA type="table" tableValues="1 0"/></feComponentTransfer><feOffset dx="${round(dx)}" dy="${round(dy)}"/>${blurred(blur)}` +
     `${paint(ink, opacity)}<feComposite in2="SourceAlpha" operator="in" result="${result}"/>`;
 
-  const has = ({ shadow, glow, soft, inner, bevel, reflection, view, depth }) => Boolean(shadow || glow || soft || inner || bevel || reflection || view || depth);
+  const has = ({ shadow, glow, soft, inner, bevel, reflection, view, contour }) => Boolean(shadow || glow || soft || inner || bevel || reflection || view || contour);
 
   /**
-   * Puts the effects around a drawn shape. `body` is the markup of the shape in its own place,
-   * and `ink` the color of its sides. Returns { defs, body }.
+   * Puts the effects around a drawn shape. `body` is the markup of the shape in its own place, and `ink` the color of
+   * its sides. `form` has its outlines as { path, lines }: the text of a path, and lists of points.
+   * Returns { defs, body, front }. A shape that is seen from the side has its front apart, to be moved by CSS.
    */
-  function apply(shape, id, w, h, body, ink) {
+  function apply(shape, id, w, h, body, ink, form = { path: "", lines: [] }) {
     if (!has(shape)) return { defs: "", body };
     const limit = Math.max(w, h, 50) * 2;
-    const [shadow, glow, inner, bevel, reflection] = [shape.shadow, shape.glow, shape.inner, shape.bevel, shape.reflection];
+    const { shadow, glow, inner, reflection, contour } = shape;
     const blur = number(shadow?.blur, 0, 200);
     const [dx, dy] = [number(shadow?.dx, -limit, limit), number(shadow?.dy, -limit, limit)];
     const soft = Math.min(number(shape.soft, 0, 200), Math.min(w, h) / 2);
     const defs = [];
-    const room = blur * 2 + number(glow?.radius, 0, 200) * 2 + 20;
+    const room = blur * 2 + number(glow?.radius, 0, 200) * 2 + 20 + (shape.view ? Math.max(w, h) + number(shape.depth, 0, 400) : 0);
     const filter = (name, steps, more = room) => {
-      defs.push(`<filter id="${id}-${name}" filterUnits="userSpaceOnUse" x="${round(-more)}" y="${round(-more)}" width="${round(w + 2 * more)}" height="${round(h + 2 * more)}" color-interpolation-filters="sRGB">${steps}</filter>`);
-      return `filter="url(#${id}-${name})"`;
+      const text = `<filter id="${id}-${name}" filterUnits="userSpaceOnUse" x="${round(-more)}" y="${round(-more)}" width="${round(w + 2 * more)}" height="${round(h + 2 * more)}" color-interpolation-filters="sRGB">${steps}</filter>`;
+      return [text, `filter="url(#${id}-${name})"`];
+    };
+    const filtered = (...values) => {
+      const [text, use] = filter(...values);
+      defs.push(text);
+      return use;
     };
     // The steps on the shape itself, one after the other.
     const steps = [];
-    const layers = [];
-    if (bevel) {
-      const [wide, high] = [number(bevel.w, 0, Math.min(w, h) / 2), number(bevel.h, 0, 100, 6)];
-      const strength = Math.min(1, 0.35 + high / 40);
-      steps.push(inside("#ffffff", 0.75 * strength, wide * 0.35, wide * 0.6, wide * 0.7, "light"), inside("#000000", 0.55 * strength, -wide * 0.35, -wide * 0.6, wide * 0.7, "dark"));
-      layers.push("light", "dark");
-    }
     if (inner) {
-      steps.push(inside(inner.color, inner.opacity, number(inner.dx, -limit, limit), number(inner.dy, -limit, limit), number(inner.blur, 0, 200), "inner"));
-      layers.push("inner");
+      steps.push(inside(inner.color, inner.opacity, number(inner.dx, -limit, limit), number(inner.dy, -limit, limit), number(inner.blur, 0, 200), "inner"),
+        '<feMerge result="done"><feMergeNode in="SourceGraphic"/><feMergeNode in="inner"/></feMerge>');
     }
-    if (layers.length) steps.push(`<feMerge result="done"><feMergeNode in="SourceGraphic"/>${layers.map((name) => `<feMergeNode in="${name}"/>`).join("")}</feMerge>`);
-    if (soft > 0.5) steps.push(`<feMorphology in="SourceAlpha" operator="erode" radius="${round(soft * 0.6)}"/><feGaussianBlur stdDeviation="${round(soft * 0.35)}" result="edge"/><feComposite in="${layers.length ? "done" : "SourceGraphic"}" in2="edge" operator="in"/>`);
-    const look = steps.length ? ` ${filter("look", steps.join(""))}` : "";
-    const { matrix, back } = tiltOf(shape, w, h);
-    const depth = number(shape.depth, 0, 400);
-    const use = `<use href="#${id}-body"/>`;
+    if (soft > 0.5) steps.push(`<feMorphology in="SourceAlpha" operator="erode" radius="${round(soft * 0.6)}"/><feGaussianBlur stdDeviation="${round(soft * 0.35)}" result="edge"/><feComposite in="${inner ? "done" : "SourceGraphic"}" in2="edge" operator="in"/>`);
+    steps.push(ShapeDepth.frontLight(shape, w, h));
+    const edge = shape.bevel ? ShapeDepth.edgeOf(shape, form.path, id, w, h) : { defs: "", body: "" };
+    const [lookFilter, look] = steps.join("") ? filter("look", steps.join(""), 20) : ["", ""];
+    const rim = contour && form.path ? `<path d="${form.path}" fill="none" stroke="${color(contour.color)}" stroke-width="${round(number(contour.width, 0, 50) * 2)}" stroke-linejoin="round"/>` : "";
+    const drawn = `${rim}<g${look && ` ${look}`}>${body}${edge.body}</g>`;
     const parts = [];
-    // The sides are many copies of the shape, the one at the back first.
-    const [backX, backY] = [back[0] * depth, back[1] * depth];
-    const count = Math.min(DEPTH_STEPS, Math.ceil(Math.hypot(backX, backY)));
-    const place = (x, y) => ` transform="${x || y ? `translate(${round(x)} ${round(y)})` : ""}${matrix ? `matrix(${matrix.join(" ")})` : ""}"`;
-    const drawn = `<g id="${id}-body"${look}>${body}</g>`;
+    const solid = shape.view ? ShapeDepth.solidOf(shape, form.lines, w, h, color(shape.sides || ink)) : null;
+    // What casts the shadow and has the glow.
+    const use = solid ? `<path d="${solid.outline.front}${solid.outline.rear}"/><path d="${solid.outline.walls}"/>` : `<use href="#${id}-body"/>`;
     if (shadow) {
       const [across, down, lean] = [number(shadow.sx, -5, 5, 1), number(shadow.sy, -5, 5, 1), Math.tan((number(shadow.kx, -80, 80) * Math.PI) / 180)];
       const corner = shadow.corner || "b";
       const [atX, atY] = [/l$/.test(corner) ? 0 : /r$/.test(corner) ? w : w / 2, /^t/.test(corner) ? 0 : /^b/.test(corner) ? h : h / 2];
       const moved = across !== 1 || down !== 1 || lean ? `translate(${round(atX + dx)} ${round(atY + dy)}) matrix(${round(across)} 0 ${round(lean)} ${round(down)} 0 0) translate(${round(-atX)} ${round(-atY)})` : `translate(${round(dx)} ${round(dy)})`;
-      parts.push(`<g transform="${moved}"><g ${filter("shadow", blurred(blur) + paint(shadow.color, shadow.opacity, blur > 0.2 ? "" : "SourceGraphic"))}>${count > 1 ? `<g${place(backX, backY)}>${use}</g>` : ""}<g${place(0, 0)}>${use}</g></g></g>`);
+      parts.push(`<g transform="${moved}"><g ${filtered("shadow", blurred(blur) + paint(shadow.color, shadow.opacity, blur > 0.2 ? "" : "SourceGraphic"))}>${use}</g></g>`);
     }
-    if (reflection) {
+    if (reflection && !solid) {
       const fade = [[0, reflection.start], [number(reflection.reach, 0.01, 1, 1), reflection.end], [1, 0]]
         .map(([at, opacity]) => `<stop offset="${round(at)}" stop-color="#ffffff" stop-opacity="${round(number(opacity, 0, 1))}"/>`).join("");
       defs.push(`<linearGradient id="${id}-fade" gradientUnits="userSpaceOnUse" x1="0" y1="${round(h)}" x2="0" y2="0">${fade}</linearGradient>` +
         `<mask id="${id}-mask" maskUnits="userSpaceOnUse" x="-20" y="-20" width="${round(w + 40)}" height="${round(h + 40)}"><rect x="-20" y="-20" width="${round(w + 40)}" height="${round(h + 40)}" fill="url(#${id}-fade)"/></mask>`);
-      parts.push(`<g transform="translate(0 ${round(2 * h + number(reflection.gap, 0, limit))}) scale(1 -1)"><g mask="url(#${id}-mask)"${reflection.blur > 0.5 ? ` ${filter("mirror", blurred(number(reflection.blur, 0, 50)))}` : ""}>${use}</g></g>`);
+      parts.push(`<g transform="translate(0 ${round(2 * h + number(reflection.gap, 0, limit))}) scale(1 -1)"><g mask="url(#${id}-mask)"${reflection.blur > 0.5 ? ` ${filtered("mirror", blurred(number(reflection.blur, 0, 50)))}` : ""}>${use}</g></g>`);
     }
     if (glow) {
       const radius = number(glow.radius, 0, 200);
-      parts.push(`<g ${filter("glow", `<feMorphology in="SourceAlpha" operator="dilate" radius="${round(radius * 0.5)}"/><feGaussianBlur stdDeviation="${round(radius * 0.35)}"/>${paint(glow.color, glow.opacity)}`)}><g${place(0, 0)}>${use}</g></g>`);
+      parts.push(`<g ${filtered("glow", `<feMorphology in="SourceAlpha" operator="dilate" radius="${round(radius * 0.5)}"/><feGaussianBlur stdDeviation="${round(radius * 0.35)}"/>${paint(glow.color, glow.opacity)}`)}>${use}</g>`);
     }
-    if (count > 1) {
-      const copies = Array.from({ length: count }, (_, index) => `<g${place(backX * (1 - index / count), backY * (1 - index / count))}>${use}</g>`).join("");
-      parts.push(`<g ${filter("sides", paint(shape.sides || ink, 1, "SourceGraphic"), Math.hypot(backX, backY) + limit)}>${copies}</g>`);
+    if (!solid) {
+      defs.push(lookFilter, edge.defs, `<g id="${id}-body">${drawn}</g>`);
+      return { defs: defs.join(""), body: `${parts.join("")}${use}` };
     }
-    parts.push(`<g${place(0, 0)}>${use}</g>`);
-    defs.push(drawn);
-    return { defs: defs.join(""), body: parts.join("") };
+    // A back that hides the front leaves nothing else to see.
+    parts.push(solid.hides ? `<g${shape.opacity < 1 ? ` opacity="${round(shape.opacity)}"` : ""}>${solid.sides}</g>` : solid.sides);
+    return {
+      defs: defs.join(""), body: parts.join(""),
+      front: solid.hides ? null : { defs: `${lookFilter}${edge.defs}`, body: drawn, transform: ShapeDepth.transformOf(shape, w, h) },
+    };
   }
 
   /** A shadow and a glow as a CSS filter, for words and pictures. */
@@ -197,5 +171,5 @@
     ].filter(Boolean).join(" ");
   }
 
-  return { fillOf, apply, tiltOf, css, DOTS };
+  return { fillOf, apply, css, DOTS };
 });

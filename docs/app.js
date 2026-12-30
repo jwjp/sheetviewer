@@ -2226,8 +2226,9 @@
         if (bent) node.classList.add("grid-object-shaped");
         node.append(bent || text);
         // Words on a shape that is seen from the side lie on its front.
-        const { matrix } = item.shape?.view ? window.ShapeEffects.tiltOf(item.shape, box.width, box.height) : {};
-        if (matrix) Object.assign(node.lastChild.style, { transform: `matrix(${matrix.join(", ")})`, transformOrigin: "0 0" });
+        const transform = item.shape?.view && window.ShapeDepth.transformOf(item.shape, box.width, box.height);
+        if (transform) Object.assign(node.lastChild.style, { transform, transformOrigin: "0 0" });
+        if (item.shape?.view && window.ShapeDepth.frameOf(item.shape, box.width, box.height).back[2] > 0 && item.shape.depth) node.lastChild.hidden = true;
       } else if (item.type === "shape") {
         // Nothing but the drawing.
       } else if (item.chartData) {

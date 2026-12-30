@@ -1,9 +1,14 @@
+#[cfg(windows)]
+mod drops;
+mod reopen;
+
 use std::{
     io::Write,
     path::{Path, PathBuf},
     sync::Mutex,
 };
 
+use reopen::{OpenDocuments, REOPEN};
 use tauri::{ipc::Response, Manager, State};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
@@ -14,7 +19,8 @@ const SUPPORTED_EXTENSIONS: &[&str] = &[
     "csv", "tsv", "txt", "xlsx", "xls", "xlsm", "xlsb", "ods", "cell",
 ];
 
-struct StartupFile(Option<PathBuf>);
+struct StartupFile(Mutex<Option<PathBuf>>);
+type OpenFiles = OpenDocuments<PathBuf>;
 struct ReadyUpdate(Mutex<Option<(Update, Vec<u8>)>>);
 struct PickedBytes(Mutex<Option<Vec<u8>>>);
 // An export is written next to its destination and renamed when it is complete,
@@ -108,11 +114,19 @@ fn open_link(url: String) -> Result<(), String> {
     }
 }
 
+impl StartupFile {
+    fn get(&self) -> Option<PathBuf> {
+        self.0
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+    }
+}
+
 #[tauri::command]
 fn startup_file_name(state: State<'_, StartupFile>) -> Option<String> {
     state
-        .0
-        .as_ref()?
+        .get()?
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
 }
@@ -140,14 +154,23 @@ fn window_title(name: &str) -> String {
 }
 
 #[tauri::command(async)]
-fn read_startup_file(state: State<'_, StartupFile>) -> Result<Response, String> {
-    let path = state.0.as_ref().ok_or("No file was passed to the app")?;
-    Ok(Response::new(read_limited(path)?))
+fn read_startup_file(
+    state: State<'_, StartupFile>,
+    open: State<'_, OpenFiles>,
+) -> Result<Response, String> {
+    let path = state.get().ok_or("No file was passed to the app")?;
+    let bytes = read_limited(&path)?;
+    let _ = open.set(&path);
+    Ok(Response::new(bytes))
 }
 
 #[tauri::command]
 async fn prepare_update(app: tauri::AppHandle) -> Result<Option<String>, String> {
-    let updater = app.updater().map_err(|error| error.to_string())?;
+    let updater = app
+        .updater_builder()
+        .installer_arg(REOPEN)
+        .build()
+        .map_err(|error| error.to_string())?;
     let Some(update) = updater.check().await.map_err(|error| error.to_string())? else {
         return Ok(None);
     };
@@ -222,10 +245,18 @@ fn same_recent_file(stored: &str, candidate: &Path) -> bool {
     stored_path == candidate_path
 }
 
+/// Every window is a process of its own, and an update opens several at once.
+/// They take turns, and readers never see half a list.
 fn remember_recent_at(store: &Path, file: &Path) -> Result<(), String> {
     if !supported_file(file) {
         return Err("Unsupported file".into());
     }
+    if let Some(parent) = store.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    let turn = std::fs::File::create(store.with_extension("lock"))
+        .map_err(|error| error.to_string())?;
+    turn.lock().map_err(|error| error.to_string())?;
     let canonical = std::fs::canonicalize(file).map_err(|error| error.to_string())?;
     let name = canonical
         .file_name()
@@ -236,16 +267,15 @@ fn remember_recent_at(store: &Path, file: &Path) -> Result<(), String> {
     entries.retain(|(path, _)| path != &canonical_text && !same_recent_file(path, &canonical));
     entries.insert(0, (canonical_text, name));
     entries.truncate(MAX_RECENT);
-    if let Some(parent) = store.parent() {
-        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    }
     let json = serde_json::Value::Array(
         entries
             .into_iter()
             .map(|(path, name)| serde_json::json!({ "path": path, "name": name }))
             .collect(),
     );
-    std::fs::write(store, serde_json::to_string_pretty(&json).unwrap_or_else(|_| "[]".into()))
+    let draft = store.with_extension("new");
+    std::fs::write(&draft, serde_json::to_string_pretty(&json).unwrap_or_else(|_| "[]".into()))
+        .and_then(|()| std::fs::rename(&draft, store))
         .map_err(|error| error.to_string())
 }
 
@@ -276,7 +306,7 @@ fn append_export(file: &mut std::fs::File, written: &mut u64, chunk: &str) -> Re
 
 #[tauri::command]
 fn startup_file_path(state: State<'_, StartupFile>) -> Option<String> {
-    state.0.as_ref().map(|path| path.to_string_lossy().into_owned())
+    state.get().map(|path| path.to_string_lossy().into_owned())
 }
 
 #[tauri::command]
@@ -289,14 +319,18 @@ fn clear_recent_files() -> Result<(), String> {
 }
 
 #[tauri::command(async)]
-fn read_recent_file(path: String) -> Result<Response, String> {
+fn read_recent_file(path: String, open: State<'_, OpenFiles>) -> Result<Response, String> {
     let store = recent_store_path().ok_or("Recent files are unavailable")?;
     let bytes = recent_file_bytes(&store, Path::new(&path))?;
+    let _ = open.set(&PathBuf::from(path));
     Ok(Response::new(bytes))
 }
 
 #[tauri::command]
-fn pick_spreadsheet(state: State<'_, PickedBytes>) -> Result<Option<serde_json::Value>, String> {
+fn pick_spreadsheet(
+    state: State<'_, PickedBytes>,
+    open: State<'_, OpenFiles>,
+) -> Result<Option<serde_json::Value>, String> {
     let Some(path) = rfd::FileDialog::new()
         .set_title("Open spreadsheet")
         .add_filter(
@@ -313,6 +347,7 @@ fn pick_spreadsheet(state: State<'_, PickedBytes>) -> Result<Option<serde_json::
         );
     }
     let bytes = read_limited(&path)?;
+    let _ = open.set(&path);
     if let Some(store) = recent_store_path() {
         let _ = remember_recent_at(&store, &path);
     }
@@ -383,12 +418,31 @@ fn cancel_text_export(state: State<'_, ActiveExport>) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn install_update(state: State<'_, ReadyUpdate>) -> Result<(), String> {
+fn install_update(
+    state: State<'_, ReadyUpdate>,
+    open: State<'_, OpenFiles>,
+) -> Result<(), String> {
     let mut ready = state.0.lock().map_err(|error| error.to_string())?;
     let (update, bytes) = ready.as_ref().ok_or("No update has been downloaded")?;
-    update.install(bytes).map_err(|error| error.to_string())?;
+    // Not being able to open the documents again is no reason to refuse the update.
+    let _ = open.keep_for_update();
+    // This only returns when the installer could not be started.
+    update.install(bytes).map_err(|error| {
+        open.forget_update();
+        error.to_string()
+    })?;
     *ready = None;
     Ok(())
+}
+
+/// A dropped file is listed like one that was picked.
+fn dropped_file(open: &OpenFiles, path: &Path) -> Option<String> {
+    if !supported_file(path) || !path.is_file() {
+        return None;
+    }
+    remember_recent_at(&recent_store_path()?, path).ok()?;
+    let _ = open.set(&path.to_path_buf());
+    Some(path.to_string_lossy().into_owned())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -396,18 +450,32 @@ pub fn run() {
     let startup_file = std::env::args_os()
         .skip(1)
         .map(PathBuf::from)
-        .find(|path| supported_file(path));
-    if let Some(path) = startup_file.as_ref() {
-        if let Some(store) = recent_store_path() {
-            let _ = remember_recent_at(&store, path);
-        }
-    }
+        .find(|path| supported_file(path))
+        .map(|path| std::path::absolute(&path).unwrap_or(path));
     tauri::Builder::default()
-        .manage(StartupFile(startup_file))
+        .manage(StartupFile(Mutex::new(startup_file)))
         .manage(ReadyUpdate(Mutex::new(None)))
         .manage(PickedBytes(Mutex::new(None)))
         .manage(ActiveExport(Mutex::new(None)))
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .setup(|app| {
+            let open = OpenFiles::new(app.path().app_config_dir().ok());
+            let startup = app.state::<StartupFile>();
+            if let Some(path) = open.after_update(|path| path.is_file()) {
+                *startup.0.lock().unwrap_or_else(|error| error.into_inner()) = Some(path);
+            }
+            if let (Some(path), Some(store)) = (startup.get(), recent_store_path()) {
+                let _ = remember_recent_at(&store, &path);
+            }
+            app.manage(open);
+            #[cfg(windows)]
+            for window in app.webview_windows().values() {
+                drops::listen(window, |window, path| {
+                    dropped_file(&window.state::<OpenFiles>(), path)
+                })?;
+            }
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             startup_file_name,
             startup_file_path,

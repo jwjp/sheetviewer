@@ -325,3 +325,27 @@ test("long text runs over empty cells and the cells below it take the click", as
   await page.locator('.grid-cell[data-row="0"][data-col="1"]').click({ position: { x: 5, y: 12 } });
   await expect(page.locator("#cellAddress")).toHaveText("B1");
 });
+
+test("the app lists a dropped file by its path, when it has one", async ({ page }) => {
+  await page.addInitScript(() => {
+    window.__TAURI__ = { core: { invoke: async (command, args) => {
+      if (command === "read_recent_file") return [...new TextEncoder().encode(`again,${args.path}\n`)];
+      return null;
+    } } };
+    const answer = () => dispatchEvent(new CustomEvent("shelldrop", { detail: window.droppedPath }));
+    Object.defineProperty(window, "chrome", { value: { webview: { postMessageWithAdditionalObjects: answer } } });
+  });
+  await page.goto("/");
+  for (const path of [null, "C:\\data\\a.csv"]) {
+    await page.evaluate((path) => {
+      window.droppedPath = path;
+      const files = new DataTransfer();
+      files.items.add(new File([path ? "second,1\n" : "first,1\n"], "a.csv"));
+      document.dispatchEvent(new DragEvent("drop", { dataTransfer: files, cancelable: true }));
+    }, path);
+    await expect(page.locator(".grid-cell", { hasText: path ? "second" : "first" })).toBeVisible();
+    await expect(page.locator("#reloadButton")).toBeVisible({ visible: Boolean(path) });
+  }
+  await page.click("#reloadButton");
+  await expect(page.locator(".grid-cell", { hasText: "again" })).toBeVisible();
+});

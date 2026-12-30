@@ -114,7 +114,7 @@ The Windows installer (`-setup.exe`) is written to `src-tauri/target/release/bun
 
 The NSIS installer uses a template based on Tauri CLI 2.13.1 at `src-tauri/windows/installer.nsi`. It keeps the original uninstall registry identity while using the English display name. Review this template when upgrading the Tauri CLI. Dependabot may open npm and Cargo updates; those pull requests stay for review, especially when the Tauri CLI changes.
 
-The installed app checks GitHub Releases when it starts. If a newer version exists, it downloads and verifies the update, then offers an **Install update** button. You can also select **Check for updates** in the app. The first updater-enabled release must be installed manually by users of version 0.1.3 or earlier.
+The installed app checks GitHub Releases when it starts. If a newer version exists, it downloads and verifies the update, then offers an **Install update** button. You can also select **Check for updates** in the app. The files of every window are opened again afterwards. The first updater-enabled release must be installed manually by users of version 0.1.3 or earlier.
 
 ## Publish a Windows update
 

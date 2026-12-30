@@ -2823,13 +2823,16 @@ dependencies = [
 
 [[package]]
 name = "sheetview"
-version = "0.1.38"
+version = "0.1.39"
 dependencies = [
  "rfd",
+ "serde",
  "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-updater",
+ "webview2-com",
+ "windows-core",
 ]
 
 [[package]]

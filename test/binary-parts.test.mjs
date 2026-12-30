@@ -168,6 +168,28 @@ test("freeforms, gradients, and arrowheads of XLS files are read", () => {
   assert.equal(look.start, undefined);
 });
 
+test("points of XLS shapes can come from formulas, and arcs from their angles", () => {
+  const short = (id, value) => Buffer.concat([words(id), longs(value)]);
+  const list = (size, count, ...body) => Buffer.concat([words(count, count, size), ...body]);
+  const guide = (number) => 0x80000000 + number;
+  const read = (points, steps, formulas, ...own) => {
+    const lists = [list(8, points.length / 2, longs(...points.map((value) => value >>> 0))), list(2, steps.length, words(...steps)), list(8, formulas.length, words(...formulas.flat()))];
+    const properties = Buffer.concat([...[0x8145, 0x8146, 0x8156].map((id, index) => short(id, lists[index].length)), ...own.map(([id, value]) => short(id, value >>> 0)), ...lists]);
+    const drawn = shape(0xf004, 0, shape(0xf00a, 0, longs(1, 0)), shape(0xf00b, 3 + own.length, properties), shape(0xf010, 0, words(0, 1, 0, 2, 0, 3, 0, 5, 0)), shape(0xf011, 0));
+    return collect(XlsObjects.collector, [[0xec, drawn], [0x5d, words(0x15, 18, 30, 1)]], { fontOf: () => null }, []).items[0].shape;
+  };
+  // The first number is the setting of the shape, the second what is left of the width, the third the smaller of two.
+  const formulas = [[0x2000, 0x147, 0, 0], [0x8000, 21600, 0, 0x400], [0x2004, 0x400, 3000, 0], [0x2006, 0x401, 7, 8]];
+  const corner = read([guide(0), 0, guide(1), guide(2), guide(3), 21600], [0x4000, 2, 0x6001, 0x8000], formulas, [0x147, 5400]);
+  assert.deepEqual(corner.path.paths[0].commands, [["M", 5400, 0], ["L", 16200, 3000], ["L", 7, 21600], ["Z"]]);
+  // A quarter against the clock, from the right to the top.
+  const quarter = read([10800, 10800, 10800, 10800, 0, 90 * 65536], [0xa203, 0x8000], [])
+    .path.paths[0].commands;
+  assert.deepEqual(quarter.map(([letter, ...values]) => [letter, ...values.map(Math.round)]), [["M", 21600, 10800], ["A", 10800, 10800, 0, -5400000]]);
+  // Points that the steps do not use mean that arcs are lost, so nothing is drawn from them.
+  assert.throws(() => read([guide(0), 0, guide(1), guide(2), 90, 90], [0x4000, 1, 0x8000], formulas, [0x147, 5400]), /shape/);
+});
+
 test("tables of XLSB files keep their area and style", () => {
   const table = Buffer.concat([
     part(343, longs(1, 4, 0, 2), longs(0, 1), longs(1, 1), Buffer.alloc(40)), part(513, words(4), wide("TableStyleMedium2")), part(344),
@@ -200,10 +222,15 @@ test("sparklines of XLSB files keep their colors, limits, and cells", () => {
     "xl/_rels/workbook.bin.rels": { content: '<Relationship Id="rId1" Target="worksheets/sheet1.bin"/>' },
     "xl/worksheets/sheet1.bin": { content: Buffer.concat([group, line, part(1042)]) },
   };
+  const source = { ...files };
   addParts(files);
   const xml = String(files["xl/worksheets/sheet1.xml"].content);
   assert.match(xml, /<sparklineGroup type="column" displayEmptyCellsAs="span" lineWeight="1.5"[^>]*high="1"[^>]*negative="1"[^>]*maxAxisType="group" minAxisType="custom"/);
   assert.match(xml, /<colorSeries rgb="FF010203"\/><colorNegative rgb="FFff0000"\/>/i);
+  // ONLYOFFICE calls a limit its own and still writes the number that it is held to.
+  const held = { ...source, "xl/worksheets/sheet1.bin": { content: Buffer.concat([part(1041, longs(0), words((2 << 1) | (1 << 11) | (1 << 12)), color(1, 2, 3), color(255, 0, 0), ...Array.from({ length: 6 }, () => color(0, 0, 0)), doubles(9, 0, 1.5), longs(1)), line, part(1042)]) } };
+  addParts(held);
+  assert.match(String(held["xl/worksheets/sheet1.xml"].content), /maxAxisType="custom" minAxisType="individual"/);
   assert.match(xml, /<sparkline><f>\$A\$1:\$C\$1<\/f><sqref>D5<\/sqref><\/sparkline><\/sparklines><\/sparklineGroup>/);
 });
 

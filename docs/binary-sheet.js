@@ -6,10 +6,10 @@
   const part = (file, name) => (node ? require(file) : root[name]);
   const api = factory(part("./legacy-styles.js", "LegacyStyles"), part("./xls-rules.js", "XlsRules"), part("./xlsb-parts.js", "XlsbParts"),
     part("./xls-objects.js", "XlsObjects"),
-    part("./ods-parts.js", "OdsParts"), part("./ods-cells.js", "OdsCells"), part("./xls-cells.js", "XlsCells"), part("./vendor/xlsx.full.min.js", "XLSX"));
+    part("./ods-parts.js", "OdsParts"), part("./ods-cells.js", "OdsCells"), part("./xls-cells.js", "XlsCells"), part("./mend-file.js", "MendFile"), part("./vendor/xlsx.full.min.js", "XLSX"));
   if (node) module.exports = api;
   else root.BinarySheet = api;
-})(typeof globalThis !== "undefined" ? globalThis : this, function (LegacyStyles, XlsRules, XlsbParts, XlsObjects, OdsParts, OdsCells, XlsCells, XLSX) {
+})(typeof globalThis !== "undefined" ? globalThis : this, function (LegacyStyles, XlsRules, XlsbParts, XlsObjects, OdsParts, OdsCells, XlsCells, MendFile, XLSX) {
   "use strict";
 
   const MAX_REPEAT = 100000;
@@ -102,6 +102,25 @@
     }
   }
 
+  /** The package with the theme of an XLS file, or null when it has the theme of Excel itself. */
+  function themeFile(data) {
+    const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+    const parts = [];
+    let within = false;
+    for (let offset = 0; ;) {
+      const entry = record(view, offset);
+      if (!entry || entry.op === 0x000a) break;
+      const from = offset + 4;
+      if (entry.op === 0x0896 && entry.len > 16) {
+        within = !view.getUint32(from + 12, true);
+        if (within) parts.push(data.subarray(from + 16, from + entry.len));
+      } else if (within && entry.op === 0x087f && entry.len > 12) parts.push(data.subarray(from + 12, from + entry.len));
+      else within = false;
+      offset = from + entry.len;
+    }
+    return parts.length ? new Uint8Array(parts.flatMap((part) => Array.from(part))) : null;
+  }
+
   function applyBiffStyles(workbook, data) {
     const styles = LegacyStyles.biffStyles(data, {
       rules: XlsRules.collector, objects: XlsObjects.collector, chart: XlsObjects.sheetChart, pictures: XlsObjects.readPictures,
@@ -116,6 +135,7 @@
       if (objects) sheet["!drawings"] = objects;
     });
     workbook.pictures = styles.pictures;
+    workbook.theme = themeFile(data);
   }
 
   function applyBiff(workbook) {
@@ -255,7 +275,7 @@
     }
   }
 
-  /** The bytes of the named files in a package. */
+  /** The bytes of the named files in a package, or of all of them. */
   async function zipFiles(input, names) {
     const data = bytesOf(input);
     const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
@@ -271,7 +291,7 @@
     if (end < 0) return found;
     const count = view.getUint16(end + 10, true);
     let cursor = view.getUint32(end + 16, true);
-    const wanted = new Set(names);
+    const wanted = names && new Set(names);
     for (let index = 0; index < count && cursor + 46 <= data.length; index += 1) {
       if (view.getUint32(cursor, true) !== 0x02014b50) break;
       const method = view.getUint16(cursor + 10, true);
@@ -282,7 +302,7 @@
       const local = view.getUint32(cursor + 42, true);
       const name = new TextDecoder().decode(data.subarray(cursor + 46, cursor + 46 + nameLen));
       cursor += 46 + nameLen + extraLen + commentLen;
-      if (!wanted.has(name) || local + 30 > data.length) continue;
+      if ((wanted ? !wanted.has(name) : name.endsWith("/")) || local + 30 > data.length) continue;
       const localName = view.getUint16(local + 26, true);
       const localExtra = view.getUint16(local + 28, true);
       const start = local + 30 + localName + localExtra;
@@ -354,7 +374,8 @@
   }
 
   /** Reads a workbook with SheetJS. The cells of large sheets are packed, so CellPack.unpack comes next. */
-  async function read(input, options, kind) {
+  async function read(source, options, kind) {
+    const input = MendFile.fillLengths(source);
     if (kind === "ods" || kind === "xls") {
       try {
         const workbook = kind === "ods" ? await readLongOds(input, options) : readLongXls(input, options);
@@ -364,7 +385,20 @@
         console.warn("Could not read the cells ahead:", error);
       }
     }
-    return XLSX.read(input, options);
+    try {
+      return XLSX.read(input, options);
+    } catch (error) {
+      const workbook = await readMended(input, options, kind, String(error?.message || error)).catch(() => null);
+      if (workbook) return workbook;
+      throw error;
+    }
+  }
+
+  /** Reads a file that SheetJS refuses for something that does not matter, or returns null. */
+  async function readMended(input, options, kind, message) {
+    if (kind === "xls") return MendFile.readXls(input, options, message);
+    const parts = await zipFiles(input);
+    return parts.size ? MendFile.readParts(parts, kind, options, message) : null;
   }
 
   async function applyOds(workbook, input) {

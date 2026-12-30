@@ -870,7 +870,15 @@
       }
       timer = setTimeout(parseHere, 120000);
       worker.onmessage = (event) => {
-        if (event.data?.fallback) parseHere();
+        if (event.data?.started) {
+          // A file that stops the worker would stop the page as well.
+          clearTimeout(timer);
+          timer = setTimeout(() => finish(reject, new Error("The workbook takes too long.")), 300000);
+          worker.onerror = (failed) => {
+            failed.preventDefault();
+            finish(reject, new Error(failed.message || "The workbook could not be parsed."));
+          };
+        } else if (event.data?.fallback) parseHere();
         else if (event.data?.error) finish(reject, new Error(event.data.error));
         else if (event.data?.workbook) {
           const { workbook } = event.data;
@@ -1782,7 +1790,7 @@
         if (item.sameLow) limits.low = item.shared.limits[0];
         if (item.sameHigh) limits.high = item.shared.limits[1];
       }
-      item.markup = window.ChartView.sparkline({ ...item, ...limits }, valuesAt(item.source));
+      item.markup = window.ChartView.sparkline({ ...item, ...limits, ...(item.days ? { dates: valuesAt(item.days) } : {}) }, valuesAt(item.source));
     }
     const graphic = document.createElement("span");
     graphic.className = "cell-sparkline";
@@ -2218,8 +2226,9 @@
         if (bent) node.classList.add("grid-object-shaped");
         node.append(bent || text);
         // Words on a shape that is seen from the side lie on its front.
-        const { matrix } = item.shape?.view ? window.ShapeEffects.tiltOf(item.shape, box.width, box.height) : {};
-        if (matrix) Object.assign(node.lastChild.style, { transform: `matrix(${matrix.join(", ")})`, transformOrigin: "0 0" });
+        const transform = item.shape?.view && window.ShapeDepth.transformOf(item.shape, box.width, box.height);
+        if (transform) node.lastChild.style.transform = transform;
+        if (item.shape?.view && window.ShapeDepth.frameOf(item.shape, box.width, box.height).back[2] > 0 && item.shape.depth) node.lastChild.hidden = true;
       } else if (item.type === "shape") {
         // Nothing but the drawing.
       } else if (item.chartData) {

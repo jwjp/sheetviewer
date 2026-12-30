@@ -15,6 +15,16 @@
   const DEGREE = 60000;
   const FULL = 360 * DEGREE;
   const MAX_COMMANDS = 20000;
+  // How many straight pieces stand for a curve or a quarter of an ellipse where only points will do.
+  const PARTS = 14;
+
+  /** A point of a curve with one or two points that pull on it. */
+  function bent(values, at) {
+    const points = [];
+    for (let index = 0; index < values.length; index += 2) points.push([values[index], values[index + 1]]);
+    while (points.length > 1) points.splice(0, points.length, ...points.slice(1).map((point, index) => point.map((value, axis) => points[index][axis] * (1 - at) + value * at)));
+    return points[0];
+  }
 
   /** The names of the numbers that XLS files and some ODS files have for the same shapes. */
   const NUMBERS = Object.fromEntries((
@@ -94,7 +104,7 @@
   const round = (value) => Math.round(value * 100) / 100;
 
   /** A path of a form as the text of an SVG path, stretched to the size of the shape. */
-  function pathText(path, get, w, h) {
+  function pathText(path, get, w, h, trace = () => {}) {
     const [across, down] = [path.w ? w / path.w : 1, path.h ? h / path.h : 1];
     const [left, top] = [path.x || 0, path.y || 0];
     const parts = [];
@@ -117,16 +127,99 @@
         for (let step = 1; step <= count; step += 1) {
           const at = inner(values[2] + (sweep * step) / count);
           [x, y] = [middleX + rx * Math.cos(at), middleY + ry * Math.sin(at)];
+          for (let part = 1; part <= PARTS; part += 1) {
+            const angle = inner(values[2] + (sweep * (step - 1 + part / PARTS)) / count);
+            trace(middleX + rx * Math.cos(angle), middleY + ry * Math.sin(angle));
+          }
           parts.push(`A${round(rx)} ${round(ry)} 0 0 ${sweep < 0 ? 0 : 1} ${round(x)} ${round(y)}`);
         }
       } else {
         const points = values.map((value, index) => (index % 2 ? (value - top) * down : (value - left) * across));
+        if (letter === "C" || letter === "Q") {
+          const all = [x, y, ...points];
+          for (let part = 1; part <= PARTS; part += 1) trace(...bent(all, part / PARTS));
+        }
         [x, y] = points.slice(-2);
         if (letter === "M") [startX, startY] = [x, y];
+        if (letter === "M" || letter === "L") trace(x, y, letter === "M");
         parts.push(letter + points.map(round).join(" "));
       }
     }
     return parts.join("");
+  }
+
+  // ---- Paths of ODS and XLS files ----
+
+  const COUNTS = { M: 2, L: 2, C: 6, Q: 4, T: 6, U: 6, A: 8, B: 8, W: 8, V: 8, X: 2, Y: 2, G: 4, R: 6, O: 6 };
+
+  /**
+   * Builds the paths of a form from the commands of ODS files, which are those of XLS files as well.
+   * R and O are T and U with the turn in place of the last angle. `area` is what the numbers count in. `step` takes a command with its numbers, and `finish` returns { paths } or null.
+   */
+  function pathMaker(area) {
+    const paths = [];
+    const fresh = () => ({ ...area, fill: "norm", stroke: true, commands: [] });
+    let path = fresh();
+    let [x, y] = [0, 0];
+    const degrees = (down, across) => angleOf(down, across) / DEGREE;
+    const add = (...command) => {
+      path.commands.push(command);
+      if (command[0] !== "Z" && command[0] !== "A") [x, y] = command.slice(-2);
+    };
+    // A part of an ellipse around a middle, from one angle on. `joined` draws a line to its start.
+    const round = (middleX, middleY, rx, ry, start, sweep, joined) => {
+      const place = (angle) => {
+        const inner = Math.atan2(rx * Math.sin((angle / 180) * Math.PI), ry * Math.cos((angle / 180) * Math.PI));
+        return [middleX + rx * Math.cos(inner), middleY + ry * Math.sin(inner)];
+      };
+      add(joined ? "L" : "M", ...place(start));
+      add("A", rx, ry, start * DEGREE, sweep * DEGREE);
+      [x, y] = place(start + sweep);
+    };
+    function step(letter, values = []) {
+      if (letter === "Z") add("Z");
+      else if (letter === "N") {
+        if (path.commands.length) paths.push(path);
+        path = fresh();
+      } else if (letter === "F") path.fill = "none";
+      else if (letter === "S") path.stroke = false;
+      const count = COUNTS[letter];
+      if (!count) return;
+      for (let at = 0, turn = 0; at + count <= values.length; at += count, turn += 1) {
+        const part = values.slice(at, at + count);
+        if (letter === "M") add(at ? "L" : "M", ...part);
+        else if ("LCQ".includes(letter)) add(letter, ...part);
+        else if (letter === "R" || letter === "O") round(...part, letter === "R" && path.commands.length);
+        else if (letter === "T" || letter === "U") {
+          const [middleX, middleY, rx, ry, from, to] = part;
+          const sweep = Math.abs(to - from) >= 360 ? 360 : (((to - from) % 360) + 360) % 360;
+          round(middleX, middleY, rx, ry, from, sweep, letter === "T" && path.commands.length);
+        } else if ("ABWV".includes(letter)) {
+          const [x1, y1, x2, y2, x3, y3, x4, y4] = part;
+          const [middleX, middleY] = [(x1 + x2) / 2, (y1 + y2) / 2];
+          const [from, to] = [degrees(y3 - middleY, x3 - middleX), degrees(y4 - middleY, x4 - middleX)];
+          const forward = (((to - from) % 360) + 360) % 360;
+          const sweep = letter === "W" || letter === "V" ? forward || 360 : forward ? forward - 360 : -360;
+          round(middleX, middleY, Math.abs(x2 - x1) / 2, Math.abs(y2 - y1) / 2, from, sweep, (letter === "A" || letter === "W") && path.commands.length);
+        } else if (letter === "G") {
+          const [rx, ry, from, sweep] = part;
+          const inner = Math.atan2(rx * Math.sin((from / 180) * Math.PI), ry * Math.cos((from / 180) * Math.PI));
+          round(x - rx * Math.cos(inner), y - ry * Math.sin(inner), rx, ry, from, sweep, true);
+        } else {
+          // A quarter of an ellipse. The ones that follow leave the other way.
+          const [toX, toY] = part;
+          const flat = (letter === "X") !== Boolean(turn % 2);
+          const bend = 0.5523;
+          if (flat) add("C", x + (toX - x) * bend, y, toX, toY - (toY - y) * bend, toX, toY);
+          else add("C", x, y + (toY - y) * bend, toX - (toX - x) * bend, toY, toX, toY);
+        }
+      }
+    }
+    const finish = () => {
+      step("N");
+      return paths.length ? { paths } : null;
+    };
+    return { step, finish };
   }
 
   // ---- Shapes of XLS files ----
@@ -193,7 +286,25 @@
   }
 
   /** The color of the sides of a shape with depth. */
-  const dark = (ink) => (color(ink) === "none" ? "#808080" : `#${[1, 3, 5].map((at) => Math.round(parseInt(ink.slice(at, at + 2), 16) * 0.65).toString(16).padStart(2, "0")).join("")}`);
+  /** The outlines of what is filled, as { path, lines }: the text of one path, and a list of points for every line. */
+  function edgesOf(form, get, w, h, { flipH, flipV }) {
+    const lines = [];
+    const texts = [];
+    // A form that is not filled anywhere counts with its lines.
+    const filled = form.paths.filter((path) => path.fill !== "none");
+    for (const path of filled.length ? filled : form.paths) {
+      const own = [];
+      const text = pathText(path, get, w, h, (x, y, starts) => {
+        if (starts || !own.length) own.push([]);
+        own.at(-1).push([flipH ? w - x : x, flipV ? h - y : y]);
+      });
+      // Parts that only darken what is there already have no sides of their own.
+      if (!text || texts.includes(text) || (texts.length && SHADES[path.fill])) continue;
+      texts.push(text);
+      lines.push(...own);
+    }
+    return { path: lines.map((line) => `M${line.map((point) => point.map(round).join(" ")).join("L")}Z`).join(""), lines };
+  }
 
   /** The lines of a form as the text of SVG paths, one for each line that starts anew. */
   function outlines(shape, w, h) {
@@ -233,10 +344,14 @@
     const flips = [shape.flipH ? `translate(${round(w)} 0) scale(-1 1)` : "", flipV ? `translate(0 ${round(h)}) scale(1 -1)` : ""].join(" ").trim();
     const inner = `<g${flips && ` transform="${flips}"`} fill="${fill}"` +
       `${shape.opacity < 1 ? ` fill-opacity="${round(shape.opacity)}"` : ""} stroke="${line}" stroke-width="${thick}"${shape.dashed ? ` stroke-dasharray="${round(thick * 4)} ${round(thick * 3)}"` : ""}>${body}</g>`;
-    const done = ShapeEffects.apply(shape, id, w, h, inner, dark(color(shape.fill) === "none" ? line : shape.fill));
-    const defined = defs.join("") + done.defs;
-    return `<svg xmlns="http://www.w3.org/2000/svg" width="${round(width)}" height="${round(height)}" aria-hidden="true">${defined && `<defs>${defined}</defs>`}` +
-      `<g transform="translate(${thick / 2} ${thick / 2})">${done.body}</g></svg>`;
+    const solid = shape.view || shape.bevel || shape.contour;
+    const sides = color(color(shape.fill) === "none" ? line : shape.fill);
+    const done = ShapeEffects.apply(shape, id, w, h, inner, sides === "none" ? "#808080" : sides, solid ? edgesOf(form, get, w, h, { flipH: shape.flipH, flipV }) : undefined);
+    const drawing = (defined, content, style = "") => `<svg xmlns="http://www.w3.org/2000/svg" width="${round(width)}" height="${round(height)}" aria-hidden="true"${style}>${defined && `<defs>${defined}</defs>`}` +
+      `<g transform="translate(${thick / 2} ${thick / 2})">${content}</g></svg>`;
+    if (!done.front) return drawing(defs.join("") + done.defs, done.body);
+    const { transform } = done.front;
+    return drawing(done.defs, done.body) + drawing(defs.join("") + done.front.defs, done.front.body, transform && ` style="transform:${transform}"`);
   }
 
   /** The room for text inside a shape, as the distances { left, top, right, bottom } from its edges in pixels. */
@@ -252,5 +367,5 @@
     return fits ? room : { left: 0, top: 0, right: 0, bottom: 0 };
   }
 
-  return { svg, textRoom, outlines, known, NUMBERS };
+  return { svg, textRoom, outlines, known, pathMaker, NUMBERS };
 });

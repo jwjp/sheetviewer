@@ -265,6 +265,42 @@ test("bent words and a shape with a shadow follow the zoom of the grid", async (
   await expect.poll(async () => (await shape.boundingBox()).width).toBeGreaterThan(before * 1.05);
 });
 
+test("words on a shape in perspective lie on its front, and are gone when it is turned away", async ({ page }) => {
+  const found = await page.evaluate(async () => {
+    const DRAW = "http://schemas.openxmlformats.org/drawingml/2006";
+    const shape = (lon) => `<xdr:absoluteAnchor xmlns:xdr="${DRAW}/spreadsheetDrawing" xmlns:a="${DRAW}/main"><xdr:pos x="952500" y="952500"/><xdr:ext cx="1905000" cy="952500"/><xdr:sp><xdr:spPr><a:prstGeom prst="rect"/>
+      <a:solidFill><a:srgbClr val="4472C4"/></a:solidFill><a:scene3d><a:camera prst="perspectiveLeft"><a:rot lat="0" lon="${lon * 60000}" rev="0"/></a:camera><a:lightRig rig="soft" dir="tl"/></a:scene3d>
+      <a:sp3d extrusionH="190500" prstMaterial="metal"><a:bevelT w="63500" h="25400" prst="angle"/></a:sp3d></xdr:spPr><xdr:txBody><a:bodyPr/><a:p><a:r><a:t>Words</a:t></a:r></a:p></xdr:txBody></xdr:sp></xdr:absoluteAnchor>`;
+    const files = (lon) => ({ "xl/worksheets/sheet1.xml": { content: '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><drawing r:id="r"/></worksheet>' },
+      "xl/worksheets/_rels/sheet1.xml.rels": { content: '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r" Target="../drawings/d.xml"/></Relationships>' },
+      "xl/drawings/d.xml": { content: `<xdr:wsDr xmlns:xdr="${DRAW}/spreadsheetDrawing">${shape(lon)}</xdr:wsDr>` } });
+    return [20, 170].map((lon) => {
+      const [item] = window.CellObjects.extract({ SheetNames: ["S"], Sheets: { S: {} }, files: files(lon) }).sheets[0].items;
+      return { look: item.shape, text: item.text, transform: window.ShapeDepth.transformOf(item.shape, 200, 100), drawn: window.ShapeView.svg(item.shape, 200, 100) };
+    });
+  });
+  expect(found[0].look).toMatchObject({ view: { lat: 0, lon: 20, rev: 0, fov: 45 }, depth: 20, material: "metal", light: { rig: "soft", from: "tl" }, bevel: { kind: "angle" } });
+  expect(found[0].drawn).toContain(found[0].transform);
+  expect(found[0].transform).toContain("matrix3d(");
+  expect(found[1].drawn).not.toContain("matrix3d(");
+});
+
+test("a shape of an XLS file looks as in the copy that Excel keeps with it", async ({ page }) => {
+  const DRAW = "http://schemas.openxmlformats.org/drawingml/2006";
+  const zip = new JSZip();
+  zip.file("drs/shapexml.xml", `<xdr:object xmlns:xdr="${DRAW}/spreadsheetDrawing" xmlns:a="${DRAW}/main"><xdr:sp><xdr:spPr><a:prstGeom prst="heart"/>
+    <a:solidFill><a:schemeClr val="accent2"/></a:solidFill><a:effectLst><a:softEdge rad="63500"/></a:effectLst></xdr:spPr></xdr:sp></xdr:object>`);
+  const look = await page.evaluate((bytes) => {
+    const shape = { kind: "rect", old: [], fill: "#c0504d", line: "#112233", width: 2, flipH: true, flipV: false, original: new Uint8Array(bytes) };
+    const items = [{ type: "shape", row: 0, col: 0, shape }, { type: "shape", row: 1, col: 0, shape: { ...shape, original: new Uint8Array([80, 75, 3, 4]) } }];
+    return window.CellObjects.extract({ SheetNames: ["S"], Sheets: { S: { "!drawings": { items, plain: 0 } } } }).sheets[0].items.map((item) => item.shape);
+  }, [...await zip.generateAsync({ type: "uint8array" })]);
+  expect(look[0]).toMatchObject({ kind: "heart", fill: "#c0504d", line: "#112233", width: 2, flipH: true, soft: expect.any(Number) });
+  // A copy that cannot be read leaves the old records.
+  expect(look[1]).toMatchObject({ kind: "rect", fill: "#c0504d" });
+  expect(look[1].original).toBeUndefined();
+});
+
 test("a tab without cells of its own shows an empty sheet", async ({ page }) => {
   const zip = await JSZip.loadAsync(workbookFile("a.xlsx", { One: [["first"]], Two: [["second"]] }).buffer);
   zip.remove("xl/worksheets/sheet2.xml");

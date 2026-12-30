@@ -4,6 +4,7 @@ import { deflateRawSync } from "node:zlib";
 import { argon2id } from "@noble/hashes/argon2.js";
 import { createRequire } from "node:module";
 import JSZip from "jszip";
+import { blowfish } from "../unlock/old-ciphers.mjs";
 
 const { CFB } = createRequire(import.meta.url)("../docs/vendor/xlsx.full.min.js");
 
@@ -77,9 +78,11 @@ const stretch = (name, salt, password, rounds) => {
 };
 
 /** A Word or PowerPoint file protected with a password, as Office 2010 and later ("agile") or 2007 write it. */
-export function lockOffice(bytes, password, { agile = true } = {}) {
+export function lockOffice(bytes, password, { agile = true, triple = false } = {}) {
   const size = Buffer.concat([uint32(bytes.length, 0)]);
-  const salt = randomBytes(16);
+  // Triple DES has shorter blocks and keys than AES.
+  const [cipher, block, length] = triple ? ["des-ede3-cbc", 8, 24] : ["aes-256-cbc", 16, 32];
+  const salt = randomBytes(agile ? block : 16);
   if (!agile) {
     const base = hashOf("sha1", stretch("sha1", salt, password, 50000), uint32(0));
     const block = Buffer.alloc(64, 0x36);
@@ -94,21 +97,37 @@ export function lockOffice(bytes, password, { agile = true } = {}) {
   }
   const rounds = 1000;
   const base = stretch("sha512", salt, password, rounds);
-  const close = (purpose, data) => encrypt("aes-256-cbc", hashOf("sha512", base, Buffer.from(purpose, "hex")).subarray(0, 32), salt, padded(data)).toString("base64");
-  const [secret, input, bodySalt] = [randomBytes(32), randomBytes(16), randomBytes(16)];
+  const close = (purpose, data) => encrypt(cipher, hashOf("sha512", base, Buffer.from(purpose, "hex")).subarray(0, length), salt, padded(data)).toString("base64");
+  const [secret, input, bodySalt] = [randomBytes(length === 24 ? 24 : 32), randomBytes(block), randomBytes(block)];
   const parts = [];
   for (let at = 0; at < bytes.length; at += 4096) {
-    parts.push(encrypt("aes-256-cbc", secret, hashOf("sha512", bodySalt, uint32(at / 4096)).subarray(0, 16), padded(bytes.subarray(at, at + 4096))));
+    parts.push(encrypt(cipher, secret, hashOf("sha512", bodySalt, uint32(at / 4096)).subarray(0, block), padded(bytes.subarray(at, at + 4096))));
   }
-  const look = 'blockSize="16" keyBits="256" hashSize="64" cipherAlgorithm="AES" cipherChaining="ChainingModeCBC" hashAlgorithm="SHA512"';
-  const xml = `${XML}<encryption xmlns="http://schemas.microsoft.com/office/2006/encryption" xmlns:p="http://schemas.microsoft.com/office/2006/keyEncryptor/password"><keyData saltSize="16" ${look} saltValue="${bodySalt.toString("base64")}"/>` +
-    `<keyEncryptors><keyEncryptor uri="http://schemas.microsoft.com/office/2006/keyEncryptor/password"><p:encryptedKey spinCount="${rounds}" saltSize="16" ${look} saltValue="${salt.toString("base64")}" ` +
+  const look = `blockSize="${block}" keyBits="${length * 8}" hashSize="64" cipherAlgorithm="${triple ? "3DES" : "AES"}" cipherChaining="ChainingModeCBC" hashAlgorithm="SHA512"`;
+  const xml = `${XML}<encryption xmlns="http://schemas.microsoft.com/office/2006/encryption" xmlns:p="http://schemas.microsoft.com/office/2006/keyEncryptor/password"><keyData saltSize="${block}" ${look} saltValue="${bodySalt.toString("base64")}"/>` +
+    `<keyEncryptors><keyEncryptor uri="http://schemas.microsoft.com/office/2006/keyEncryptor/password"><p:encryptedKey spinCount="${rounds}" saltSize="${block}" ${look} saltValue="${salt.toString("base64")}" ` +
     `encryptedVerifierHashInput="${close("fea7d2763b4b9e79", input)}" encryptedVerifierHashValue="${close("d7aa0f6d3061344e", hashOf("sha512", input))}" encryptedKeyValue="${close("146e0be7abacd0d6", secret)}"/></keyEncryptor></keyEncryptors></encryption>`;
   return makeOle({ EncryptionInfo: Buffer.concat([Buffer.from([4, 0, 4, 0, 0x40, 0, 0, 0]), Buffer.from(xml.padEnd(4200))]), EncryptedPackage: Buffer.concat([size, ...parts, Buffer.alloc(4096)]) });
 }
 
+/** What programs wrote before 2010: Blowfish in the CFB mode, with a key and a sum from SHA-1. */
+function lockOldPart(plain, start, salt) {
+  const run = blowfish(new Uint8Array(pbkdf2Sync(start, salt, 1024, 16, "sha1")));
+  const iv = randomBytes(8);
+  const data = Buffer.alloc(plain.length + 8);
+  iv.copy(data);
+  for (let at = 0; at < plain.length; at += 8) {
+    const mask = Buffer.alloc(8);
+    run(data.readUInt32BE(at), data.readUInt32BE(at + 4)).forEach((word, index) => mask.writeUInt32BE(word, index * 4));
+    for (let step = 0; step < 8 && at + step < plain.length; step += 1) data[at + 8 + step] = plain[at + step] ^ mask[step];
+  }
+  const settings = `<manifest:encryption-data manifest:checksum-type="SHA1/1K" manifest:checksum="${hashOf("sha1", plain.subarray(0, 1024)).toString("base64")}"><manifest:algorithm manifest:algorithm-name="Blowfish CFB" manifest:initialisation-vector="${iv.toString("base64")}"/>` +
+    `<manifest:key-derivation manifest:key-derivation-name="PBKDF2" manifest:key-size="16" manifest:iteration-count="1024" manifest:salt="${salt.toString("base64")}"/></manifest:encryption-data>`;
+  return { data: data.subarray(8), settings };
+}
+
 /** An OpenDocument file protected with a password, part by part (ODF 1.2) or as a `whole` (LibreOffice 24.2). */
-export async function lockOdf(bytes, password, { whole = false } = {}) {
+export async function lockOdf(bytes, password, { whole = false, old = false } = {}) {
   const source = await JSZip.loadAsync(bytes);
   const start = hashOf("sha256", Buffer.from(password));
   const salt = randomBytes(16);
@@ -130,6 +149,12 @@ export async function lockOdf(bytes, password, { whole = false } = {}) {
       if (file.dir || /^(mimetype|META-INF)/.test(file.name)) continue;
       const body = await file.async("nodebuffer");
       const plain = deflateRawSync(body);
+      if (old) {
+        const { data, settings } = lockOldPart(plain, hashOf("sha1", Buffer.from(password)), salt);
+        target.file(file.name, data);
+        entries += entry(file.name, body.length, settings);
+        continue;
+      }
       const iv = randomBytes(16);
       const fill = 16 - (plain.length % 16);
       target.file(file.name, encrypt("aes-256-cbc", key, iv, Buffer.concat([plain, Buffer.alloc(fill, fill)])));

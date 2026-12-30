@@ -1,12 +1,21 @@
 // Opens XLSX, XLSM, and XLSB files that are protected with a password: [MS-OFFCRYPTO],
-// "agile" (Office 2010 and later) and "standard" (Office 2007) encryption with AES.
+// "agile" (Office 2010 and later) encryption with AES, or with an older cipher where a company chose
+// one, and "standard" (Office 2007) encryption with AES.
 import { ecb } from "@noble/ciphers/aes.js";
-import { sha1 } from "@noble/hashes/legacy.js";
+import { md5, sha1 } from "@noble/hashes/legacy.js";
 import { sha256, sha384, sha512 } from "@noble/hashes/sha2.js";
+import { des, openCbc, rc2 } from "./old-ciphers.mjs";
 import { openOle } from "./ole.mjs";
 import { attributesOf, concat, decryptCbc, failure, fromBase64, number, same, wide } from "./shared.mjs";
 
-const HASHES = { SHA1: sha1, "SHA-1": sha1, SHA256: sha256, SHA384: sha384, SHA512: sha512 };
+const HASHES = { MD5: md5, SHA1: sha1, "SHA-1": sha1, SHA256: sha256, SHA384: sha384, SHA512: sha512 };
+const older = (cipher) => (key, iv, data) => openCbc(cipher(key), iv, data);
+// The sizes of blocks and keys that the ciphers have, and how they are undone.
+const CIPHERS = {
+  AES: { block: 16, bits: [128, 192, 256], open: decryptCbc }, DES: { block: 8, bits: [64], open: older(des) },
+  "3DES": { block: 8, bits: [128, 192], open: older(des) }, "3DES_112": { block: 8, bits: [128], open: older(des) },
+  RC2: { block: 8, bits: [40, 64, 128], open: older(rc2) },
+};
 const MAX_ROUNDS = 10_000_000;
 const SEGMENT = 4096;
 
@@ -35,12 +44,13 @@ function openAgile(xml, data, password) {
   const settings = [key, content].map((part) => {
     const hash = HASHES[part?.hashAlgorithm];
     const [bits, block, rounds] = [Number(part?.keyBits), Number(part?.blockSize), Number(part?.spinCount ?? 0)];
-    if (!hash || part.cipherAlgorithm !== "AES" || part.cipherChaining !== "ChainingModeCBC" || ![128, 192, 256].includes(bits) || block !== 16 || !(rounds <= MAX_ROUNDS)) throw failure("unsupported");
-    return { hash, length: bits / 8, block, rounds, salt: fromBase64(part.saltValue) };
+    const cipher = Object.hasOwn(CIPHERS, part?.cipherAlgorithm ?? "") && CIPHERS[part.cipherAlgorithm];
+    if (!hash || !cipher || part.cipherChaining !== "ChainingModeCBC" || !cipher.bits.includes(bits) || block !== cipher.block || !(rounds <= MAX_ROUNDS)) throw failure("unsupported");
+    return { hash, cipher, length: bits / 8, block, rounds, salt: fromBase64(part.saltValue) };
   });
   const [lock, body] = settings;
   const stretched = stretch(lock.hash, lock.salt, password, lock.rounds);
-  const open = (name, ...purpose) => decryptCbc(
+  const open = (name, ...purpose) => lock.cipher.open(
     fit(lock.hash(concat(stretched, Uint8Array.from(purpose))), lock.length), fit(lock.salt, lock.block), fromBase64(key[name]));
   const input = open("encryptedVerifierHashInput", 0xfe, 0xa7, 0xd2, 0x76, 0x3b, 0x4b, 0x9e, 0x79);
   const expected = open("encryptedVerifierHashValue", 0xd7, 0xaa, 0x0f, 0x6d, 0x30, 0x61, 0x34, 0x4e);
@@ -50,7 +60,7 @@ function openAgile(xml, data, password) {
   const out = new Uint8Array(data.length);
   for (let at = 0; at < data.length; at += SEGMENT) {
     const iv = fit(body.hash(concat(body.salt, number(at / SEGMENT))), body.block);
-    out.set(decryptCbc(secret, iv, data.subarray(at, at + SEGMENT)), at);
+    out.set(body.cipher.open(secret, iv, data.subarray(at, at + SEGMENT)), at);
   }
   return out;
 }

@@ -2,14 +2,17 @@
 // cell-rules.js and cell-objects.js take. It reads XML, so it runs in the page and not in the worker.
 // Loaded as a classic script in the browser and as CommonJS from node:test.
 (function (root, factory) {
-  const api = factory();
-  if (typeof module === "object" && module.exports) module.exports = api;
+  const node = typeof module === "object" && module.exports;
+  const api = factory(node ? require("./shape-view.js") : root.ShapeView);
+  if (node) module.exports = api;
   else root.OdsParts = api;
-})(typeof globalThis !== "undefined" ? globalThis : this, function () {
+})(typeof globalThis !== "undefined" ? globalThis : this, function (ShapeView) {
   "use strict";
 
   const EMU_PER_POINT = 12700;
   const MAX_POINTS = 1000;
+  // How far away the eye is in LibreOffice, 25 cm, in pixels.
+  const EYE = 945;
   const UNITS = { pt: 1, in: 72, cm: 72 / 2.54, mm: 72 / 25.4, pc: 12, px: 0.75 };
 
   const kids = (node) => Array.from(node?.childNodes || []).filter((child) => child.nodeType === 1);
@@ -373,74 +376,15 @@
     return { get, area: { x: left, y: top, w: w || size.w, h: h || size.h } };
   }
 
-  const PART = 60000;
-  const degrees = (y, x) => (Math.atan2(y, x) / Math.PI) * 180;
-
   /** The path of a custom shape, in the form that shape-view.js takes, or null. */
   function customPath(geometry, size) {
     const text = geometry?.getAttribute("drawooo:enhanced-path") || geometry?.getAttribute("draw:enhanced-path");
     if (!text) return null;
     const { get, area } = numbersOf(geometry, size);
-    const paths = [];
-    const fresh = () => ({ ...area, fill: "norm", stroke: true, commands: [] });
-    let path = fresh();
-    let [x, y] = [0, 0];
-    const add = (...command) => {
-      path.commands.push(command);
-      if (command[0] !== "Z" && command[0] !== "A") [x, y] = command.slice(-2);
-    };
-    // A part of an ellipse around a middle, from one angle on. `joined` draws a line to its start.
-    const round = (middleX, middleY, rx, ry, start, sweep, joined) => {
-      const place = (angle) => {
-        const inner = Math.atan2(rx * Math.sin((angle / 180) * Math.PI), ry * Math.cos((angle / 180) * Math.PI));
-        return [middleX + rx * Math.cos(inner), middleY + ry * Math.sin(inner)];
-      };
-      add(joined ? "L" : "M", ...place(start));
-      add("A", rx, ry, start * PART, sweep * PART);
-      [x, y] = place(start + sweep);
-    };
-    const COUNTS = { M: 2, L: 2, C: 6, Q: 4, T: 6, U: 6, A: 8, B: 8, W: 8, V: 8, X: 2, Y: 2, G: 4 };
-    for (const [, letter, rest] of text.matchAll(/([A-Z])([^A-Z]*)/g)) {
-      if (letter === "Z") add("Z");
-      else if (letter === "N") {
-        if (path.commands.length) paths.push(path);
-        path = fresh();
-      } else if (letter === "F") path.fill = "none";
-      else if (letter === "S") path.stroke = false;
-      const count = COUNTS[letter];
-      if (!count) continue;
-      const values = (rest.match(/\?\w+|\$\d+|-?\d*\.?\d+(?:e[+-]?\d+)?|[a-z]+/gi) || []).map(get);
-      for (let at = 0, turn = 0; at + count <= values.length; at += count, turn += 1) {
-        const part = values.slice(at, at + count);
-        if (letter === "M") add(at ? "L" : "M", ...part);
-        else if ("LCQ".includes(letter)) add(letter, ...part);
-        else if (letter === "T" || letter === "U") {
-          const [middleX, middleY, rx, ry, from, to] = part;
-          const sweep = Math.abs(to - from) >= 360 ? 360 : (((to - from) % 360) + 360) % 360;
-          round(middleX, middleY, rx, ry, from, sweep, letter === "T" && path.commands.length);
-        } else if ("ABWV".includes(letter)) {
-          const [x1, y1, x2, y2, x3, y3, x4, y4] = part;
-          const [middleX, middleY] = [(x1 + x2) / 2, (y1 + y2) / 2];
-          const [from, to] = [degrees(y3 - middleY, x3 - middleX), degrees(y4 - middleY, x4 - middleX)];
-          const forward = (((to - from) % 360) + 360) % 360;
-          const sweep = letter === "W" || letter === "V" ? forward || 360 : forward ? forward - 360 : -360;
-          round(middleX, middleY, Math.abs(x2 - x1) / 2, Math.abs(y2 - y1) / 2, from, sweep, (letter === "A" || letter === "W") && path.commands.length);
-        } else if (letter === "G") {
-          const [rx, ry, from, sweep] = part;
-          const inner = Math.atan2(rx * Math.sin((from / 180) * Math.PI), ry * Math.cos((from / 180) * Math.PI));
-          round(x - rx * Math.cos(inner), y - ry * Math.sin(inner), rx, ry, from, sweep, true);
-        } else {
-          // A quarter of an ellipse. The ones that follow leave the other way.
-          const [toX, toY] = part;
-          const flat = (letter === "X") !== Boolean(turn % 2);
-          const bend = 0.5523;
-          if (flat) add("C", x + (toX - x) * bend, y, toX, toY - (toY - y) * bend, toX, toY);
-          else add("C", x, y + (toY - y) * bend, toX - (toX - x) * bend, toY, toX, toY);
-        }
-      }
-    }
-    if (path.commands.length) paths.push(path);
-    return paths.length ? { paths } : null;
+    const { step, finish } = ShapeView.pathMaker(area);
+    for (const [, letter, rest] of text.matchAll(/([A-Z])([^A-Z]*)/g))
+      step(letter, (rest.match(/\?\w+|\$\d+|-?\d*\.?\d+(?:e[+-]?\d+)?|[a-z]+/gi) || []).map(get));
+    return finish();
   }
 
   /** The path of a line with corners, a freeform, or an outline, or null. */
@@ -576,7 +520,7 @@
       const [lat, lon] = pair("draw:extrusion-rotation-angle", [0, 0]);
       found.depth = Math.min(400, emu((geometry.getAttribute("draw:extrusion-depth") || "").trim().split(/\s+/)[0]) / 9525 || 48);
       const turn = (angle / 180) * Math.PI;
-      found.view = Math.abs(lat) > 0.5 || Math.abs(lon) > 0.5 ? { lat: -lat, lon, rev: 0 } : { slide: [(-Math.cos(turn) * amount) / 100, (Math.sin(turn) * amount) / 100] };
+      found.view = Math.abs(lat) > 0.5 || Math.abs(lon) > 0.5 ? { lat: -lat, lon, rev: 0, ...(geometry.getAttribute("dr3d:projection") === "perspective" ? { distance: EYE } : {}) } : { slide: [(-Math.cos(turn) * amount) / 100, (Math.sin(turn) * amount) / 100] };
       if (geometry.getAttribute("draw:extrusion-color") === "true") found.sides = solid(get("dr3d:extrusion-color") || get("draw:extrusion-color")) || solid(get("draw:secondary-fill-color"));
       if (!found.sides) delete found.sides;
     }

@@ -146,15 +146,54 @@
   }
 
   /** What legacy formats hold, see xls-objects.js and ods-objects.js. */
+  /** The files in a package that an XLS file holds for a shape or the theme. */
+  function packed(bytes) {
+    const files = {};
+    try {
+      const { FullPaths, FileIndex } = window.XLSX.CFB.read(bytes, { type: "array" });
+      // The names start with a root of the reader's own.
+      FullPaths.forEach((path, index) => { if (FileIndex[index].content) files[path.replace(/^[^/]*\//, "")] = FileIndex[index]; });
+    } catch {
+      // A package that is cut off counts as empty.
+    }
+    return files;
+  }
+
+  /** How a shape of an XLS file looks in the way of XLSX files, which Excel keeps next to the old one. */
+  function originalLook(shape, theme, urls, imageUrls, key) {
+    const { original, ...old } = shape;
+    const files = packed(original);
+    const path = ["drs/shapexml.xml", "drs/connectorxml.xml"].find((name) => files[name]);
+    const root = path && xml(files, path)?.documentElement;
+    const node = root && Array.from(root.getElementsByTagName("*")).find((item) => ["sp", "cxnSp"].includes(local(item)));
+    if (!node) return old;
+    const rels = relations(files, path);
+    const look = shapeLook(node, theme, (blip) => {
+      const target = rels.get(blip.getAttributeNS(REL, "embed"))?.path;
+      const data = files[target]?.content;
+      return { url: data ? pictureUrl(data, target.split(".").pop().toLowerCase(), `${key}:${target}`, urls, imageUrls) : "", size: data ? pictureSize(data) : null };
+    });
+    if (!look) return old;
+    // Without a theme in the file, only the old records know the lines and shadows that it stands for.
+    const usual = theme.lines.length ? {} : { line: old.line, width: old.width, ...(old.shadow && !look.shadow ? { shadow: old.shadow } : {}) };
+    return { ...look, ...usual, flipH: old.flipH, flipV: old.flipV };
+  }
+
   function legacyItems(workbook, drawings, urls, imageUrls) {
+    let theme = null;
     let plain = drawings.plain || 0;
     const urlOf = (picture) => {
       const { data, type } = workbook.pictures?.[picture] || {};
       return { data, url: data ? pictureUrl(data, type === "bmp" ? "dib" : type, `picture:${picture}`, urls, imageUrls) : "" };
     };
-    const items = drawings.items.flatMap(({ picture, chart, ...item }) => {
+    const items = drawings.items.flatMap(({ picture, chart, ...item }, place) => {
+      if (item.shape?.original) {
+        theme ||= oldTheme(workbook);
+        item.shape = originalLook(item.shape, theme, urls, imageUrls, `original:${imageUrls.size}:${place}`);
+        if (item.shape.view && item.turn) item.shape.view.turn = item.turn;
+      }
       const filled = item.shape?.picture;
-      if (filled) {
+      if (filled && !filled.url) {
         const { index, tiled, tile, ...rest } = filled;
         const { data, url } = urlOf(index);
         const size = tiled && data ? { ...pictureSize(data), ...tile } : null;
@@ -428,6 +467,20 @@
     return { color, fills: listed("fillStyleLst"), lines: listed("lnStyleLst"), effects: listed("effectStyleLst") };
   }
 
+  // The colors of the theme that Excel 2007 and 2010 start with, which their XLS files do not hold.
+  const USUAL_COLORS = {
+    dk1: "000000", lt1: "ffffff", dk2: "1f497d", lt2: "eeece1", accent1: "4f81bd", accent2: "c0504d",
+    accent3: "9bbb59", accent4: "8064a2", accent5: "4bacc6", accent6: "f79646", hlink: "0000ff", folHlink: "800080",
+  };
+
+  /** The theme of an XLS file. */
+  function oldTheme(workbook) {
+    const files = workbook.theme ? packed(workbook.theme) : {};
+    const path = Object.keys(files).find((name) => /theme\/theme\d*\.xml$/.test(name));
+    const theme = themeOf(path ? { "xl/theme/theme1.xml": files[path] } : {});
+    return { ...theme, color: (name) => theme.color(name) || USUAL_COLORS[SCHEME[name] || name] || "" };
+  }
+
   const PRESET_COLORS = { black: "000000", white: "ffffff", red: "ff0000", green: "008000", blue: "0000ff", yellow: "ffff00", gray: "808080", orange: "ffa500" };
   const toLight = (part) => (part <= 0.04045 ? part / 12.92 : ((part + 0.055) / 1.055) ** 2.4);
   const fromLight = (part) => (part <= 0.0031308 ? part * 12.92 : 1.055 * part ** (1 / 2.4) - 0.055);
@@ -623,14 +676,24 @@
     if (mirror) found.reflection = { start: share(mirror, "stA", 1), end: share(mirror, "endA"), reach: share(mirror, "endPos", 1), gap: pixels(mirror, "dist"), blur: pixels(mirror, "blurRad") };
     const solid = first("sp3d");
     const bevel = child(solid, "bevelT");
-    if (bevel) found.bevel = { w: Number(bevel.getAttribute("w") || 76200) / 9525, h: Number(bevel.getAttribute("h") || 76200) / 9525 };
-    const camera = child(first("scene3d"), "camera");
+    if (bevel) found.bevel = { w: Number(bevel.getAttribute("w") || 76200) / 9525, h: Number(bevel.getAttribute("h") || 76200) / 9525, kind: bevel.getAttribute("prst") || "circle" };
+    const scene = first("scene3d");
+    const lamp = child(scene, "lightRig");
+    if (solid || lamp) {
+      if (lamp) found.light = { rig: lamp.getAttribute("rig") || "threePt", from: lamp.getAttribute("dir") || "t", turn: (Number(child(lamp, "rot")?.getAttribute("rev")) || 0) / 60000 };
+      if (solid?.getAttribute("prstMaterial")) found.material = solid.getAttribute("prstMaterial");
+      const contour = pixels(solid, "contourW");
+      if (contour > 0) found.contour = { width: contour, color: drawnColor(child(solid, "contourClr"), theme).color || "#000000" };
+    }
+    const camera = child(scene, "camera");
     const turned = child(camera, "rot");
     const name = camera?.getAttribute("prst") || "";
     const view = turned ? Object.fromEntries(["lat", "lon", "rev"].map((key) => [key, (Number(turned.getAttribute(key)) || 0) / 60000])) : CAMERAS[name];
     const slide = slideOf(name);
     if (slide || (view && Object.values(view).some((value) => value % 360))) {
-      found.view = slide ? { slide } : view;
+      // Cameras named after a perspective show what is far away smaller. They take in 45 degrees unless the file says otherwise.
+      const fov = (Number(camera.getAttribute("fov")) || 0) / 60000 || (/perspective/i.test(name) ? 45 : 0);
+      found.view = slide ? { slide } : { ...view, ...(fov ? { fov } : {}) };
       const depth = pixels(solid, "extrusionH");
       if (depth > 0) {
         found.depth = depth;

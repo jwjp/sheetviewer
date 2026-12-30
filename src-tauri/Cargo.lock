@@ -2823,7 +2823,7 @@ dependencies = [
 
 [[package]]
 name = "sheetview"
-version = "0.1.39"
+version = "0.1.40"
 dependencies = [
  "rfd",
  "serde",

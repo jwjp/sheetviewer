@@ -5,6 +5,7 @@ import { argon2id } from "@noble/hashes/argon2.js";
 import { sha1 } from "@noble/hashes/legacy.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import JSZip from "jszip";
+import { blowfish, openCfb } from "./old-ciphers.mjs";
 import { attributesOf, decryptCbc, failure, fromBase64, same } from "./shared.mjs";
 
 const MAX_UNPACKED = 1024 * 1024 * 1024;
@@ -66,12 +67,16 @@ async function openPart(entry, data, password, known, limit) {
     }
     return inflate(plain, limit);
   }
+  let plain;
   // Files from before 2010 use Blowfish.
-  if (!/#aes\d+-cbc$/.test(algorithm) || !data.length || data.length % 16) throw failure("unsupported");
-  let plain = decryptCbc(await keyOf(entry, password, known), iv, data);
-  const padding = plain.at(-1);
-  if (padding < 1 || padding > 16) throw failure("wrong");
-  plain = plain.subarray(0, plain.length - padding);
+  if (/blowfish/i.test(algorithm) && iv.length === 8) plain = openCfb(blowfish(await keyOf(entry, password, known)), iv, data);
+  else {
+    if (!/#aes\d+-cbc$/.test(algorithm) || !data.length || data.length % 16) throw failure("unsupported");
+    plain = decryptCbc(await keyOf(entry, password, known), iv, data);
+    const padding = plain.at(-1);
+    if (padding < 1 || padding > 16) throw failure("wrong");
+    plain = plain.subarray(0, plain.length - padding);
+  }
   const { "checksum-type": kind = "", checksum } = attributesOf(entry, "encryption-data") ?? {};
   if (/1k$/i.test(kind)) {
     const hash = /sha256/i.test(kind) ? sha256 : sha1;

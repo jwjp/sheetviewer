@@ -78,8 +78,8 @@ Windows 설치 프로그램은 `.csv`, `.tsv`, `.xlsx`, `.xls`, `.xlsm`, `.xlsb`
 - 차트는 저장된 미리보기 이미지를 쓰거나, 저장된 값으로 평면 차트를 그립니다. 추세선, 오차 막대, 데이터 레이블은 그리지 않습니다. 표면형 차트와 값이 없는 차트는 이름만 표시합니다.
 - 조건부 서식의 수식 규칙은 계산 기능과 같은 함수를 씁니다. 계산할 수 없는 규칙은 적용하지 않습니다. 무늬 채우기와 아이콘은 비슷하게 표시합니다.
 - XLS(Excel 97 이상)와 ODS는 서식, 그림, 글상자, 차트를 표시합니다. 조건부 서식이 바꾸는 숫자 형식은 표시하지 않습니다. 한셀 서식은 내장 파서가 읽어낸 범위에 따라 표시됩니다.
-- 입체 도형은 원근과 조명 없이 옆에서 본 모양으로 그리고, 입체 테두리는 밝고 어두운 가장자리로만 나타냅니다. 휘어진 WordArt는 이 컴퓨터의 글꼴로 그립니다. 모양이 계산식으로 저장된 XLS 도형은 글자가 있으면 사각형으로 그리고, 없으면 그리지 않습니다. XLSB의 스파크라인은 공개 명세를 따랐고, 시험용으로 만든 파일로만 확인했습니다.
-- http, https, mailto 링크만 열립니다. 매크로는 실행하지 않습니다. 암호가 필요한 파일은 암호를 입력해 엽니다. 권한 관리(IRM) 파일은 제외됩니다. 한셀 파일은 Office와 같은 방식으로 보호한 경우에만 열리고, 한셀 고유의 방식은 지원하지 않습니다. 암호는 메모리에만 둡니다.
+- 입체 도형은 원근과 조명을 적용해 그리지만 명암이 Excel과 똑같지는 않습니다. 휘어진 WordArt는 이 컴퓨터의 글꼴로 그립니다. LibreOffice가 최신 도형을 XLS로 저장하면 둥근 부분의 정보가 사라질 수 있습니다. 이런 도형은 글자가 있으면 사각형으로 그리고, 없으면 그리지 않습니다.
+- http, https, mailto 링크만 열립니다. 매크로는 실행하지 않습니다. 암호가 필요한 파일은 암호를 입력해 엽니다. 권한 관리(IRM) 파일은 제외됩니다. 한셀 파일은 Office와 같은 방식으로 보호한 경우에만 열리고, 한셀 고유의 방식은 공개되어 있지 않아 지원하지 않습니다. 암호는 메모리에만 둡니다.
 
 **CSV 파일**
 
@@ -131,7 +131,7 @@ Tauri 업데이트 서명은 Windows 코드 서명과 별개입니다. 업데이
 
 ## 개발
 
-정적 HTML/CSS/JavaScript 화면과 Tauri 2 데스크톱 셸로 구성됩니다. 화면은 `docs/index.html`, 스타일은 `docs/style.css`, 파일 처리와 표 렌더링은 `docs/app.js`에 있습니다. 주소, 복사, 그룹, 필터, 피벗의 공통 계산은 `docs/sheet-logic.js`에 있습니다. 수식은 `docs/formula-parser.js`가 읽고 `docs/formula-calc.js`가 계산하며, 함수는 `docs/formula-functions.js`에 있습니다. `docs/xls-objects.js`, `docs/xls-rules.js`, `docs/xlsb-parts.js`, `docs/ods-parts.js`는 구형·바이너리 형식의 서식과 그림을 읽고, `docs/ods-cells.js`와 `docs/xls-cells.js`는 큰 ODS와 XLS 파일의 일반 셀을 읽으며, `docs/cell-pack.js`는 셀을 작업자에서 화면으로 넘깁니다. `docs/cell-rules.js`는 조건부 서식을 적용하며, `docs/table-styles.js`는 표 스타일을 담고, `docs/shape-view.js`는 `docs/shape-presets.js`(`scripts/build-shape-presets.mjs`로 만듦)의 모양으로 도형을, `docs/shape-effects.js`는 도형의 채우기·그림자·입체 효과를, `docs/word-art.js`는 휘어진 글자를, `docs/chart-view.js`는 차트와 스파크라인을 그립니다. 암호 해제는 `unlock/`, WMF·EMF 그림은 `metafile/`에 있고, 고친 뒤 `npm run vendor`로 `docs/vendor/unlock.js`와 `docs/vendor/metafile.js`를 다시 만듭니다. Windows 앱 설정은 `src-tauri/tauri.conf.json`에 있습니다. 화면 변경 후 웹과 설치 앱을 모두 확인하세요.
+정적 HTML/CSS/JavaScript 화면과 Tauri 2 데스크톱 셸로 구성됩니다. 화면은 `docs/index.html`, 스타일은 `docs/style.css`, 파일 처리와 표 렌더링은 `docs/app.js`에 있습니다. 주소, 복사, 그룹, 필터, 피벗의 공통 계산은 `docs/sheet-logic.js`에 있습니다. 수식은 `docs/formula-parser.js`가 읽고 `docs/formula-calc.js`가 계산하며, 함수는 `docs/formula-functions.js`에 있습니다. `docs/xls-objects.js`, `docs/xls-rules.js`, `docs/xlsb-parts.js`, `docs/ods-parts.js`는 구형·바이너리 형식의 서식과 그림을 읽고, `docs/ods-cells.js`와 `docs/xls-cells.js`는 큰 ODS와 XLS 파일의 일반 셀을 읽고, `docs/mend-file.js`는 SheetJS가 사소한 이유로 거부하는 파일을 읽게 하며, `docs/cell-pack.js`는 셀을 작업자에서 화면으로 넘깁니다. `docs/cell-rules.js`는 조건부 서식을 적용하며, `docs/table-styles.js`는 표 스타일을 담고, `docs/shape-view.js`는 `docs/shape-presets.js`(`scripts/build-shape-presets.mjs`로 만듦)의 모양으로 도형을, `docs/shape-effects.js`는 도형의 채우기와 그림자를, `docs/shape-depth.js`는 입체 모양과 빛, 입체 테두리를, `docs/word-art.js`는 휘어진 글자를, `docs/chart-view.js`는 차트와 스파크라인을 그립니다. 암호 해제는 `unlock/`, WMF·EMF 그림은 `metafile/`에 있고, 고친 뒤 `npm run vendor`로 `docs/vendor/unlock.js`와 `docs/vendor/metafile.js`를 다시 만듭니다. Windows 앱 설정은 `src-tauri/tauri.conf.json`에 있습니다. 화면 변경 후 웹과 설치 앱을 모두 확인하세요.
 
 코드 주석과 기본 문서는 영어로 작성하고, 한국어 번역은 해당 `.ko.md` 파일에 유지합니다.
 

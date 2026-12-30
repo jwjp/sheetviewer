@@ -73,8 +73,8 @@
     return pictures;
   }
 
-  // The points and the steps of a freeform.
-  const LISTS = new Set([0xc0, 0xc5, 0x145, 0x146, 0x197]);
+  // The words, points, steps, formulas, room for text, and colors of a shape, and its form in the way of XLSX files.
+  const LISTS = new Set([0xc0, 0xc5, 0x145, 0x146, 0x156, 0x157, 0x197, 0x3a9]);
 
   const ARRAYS = new Set([0x145, 0x146, 0x151, 0x155, 0x156, 0x157, 0x197]);
 
@@ -163,7 +163,42 @@
     return [top, bottom, left, right].some((part) => Math.abs(part) > 0.0005) ? { top, bottom, left, right } : null;
   }
 
-  /** The path of a freeform, in the form that shape-view.js takes, or null. */
+  const DEGREE = 65536;
+  // Office counts angles in parts of a degree, and LibreOffice writes whole degrees.
+  const inParts = (value) => Math.abs(value) > 720;
+  const angle = (value) => ((inParts(value) ? value / DEGREE : value) / 180) * Math.PI;
+  // What the formulas of a form do with their three numbers.
+  const FORMULAS = [
+    (a, b, c) => a + b - c, (a, b, c) => (c ? (a * b) / c : 0), (a, b) => (a + b) / 2, (a) => Math.abs(a), (a, b) => Math.min(a, b), (a, b) => Math.max(a, b), (a, b, c) => (a > 0 ? b : c),
+    Math.hypot, (a, b) => (Math.atan2(b, a) / Math.PI) * 180 * DEGREE, (a, b) => a * Math.sin(angle(b)), (a, b) => a * Math.cos(angle(b)),
+    (a, b, c) => a * Math.cos(Math.atan2(c, b)), (a, b, c) => a * Math.sin(Math.atan2(c, b)), (a) => Math.sqrt(Math.max(0, a)),
+    (a, b, c) => a + (b - c) * DEGREE, (a, b, c) => (b ? c * Math.sqrt(Math.max(0, 1 - (a / b) ** 2)) : 0), (a, b) => a * Math.tan(angle(b)),
+  ];
+
+  /** The results of the formulas of a form, one after the other. */
+  function resultsOf(properties, { left, top, w, h }) {
+    const list = properties.get(`list ${0x156}`);
+    const count = list && list.byteLength >= 6 ? Math.min(128, list.getUint16(0, true), Math.floor((list.byteLength - 6) / 8)) : 0;
+    const results = [];
+    const named = { 0x140: left + w / 2, 0x141: top + h / 2, 0x142: w, 0x143: h, 0x1fc: 1, 0x4f7: 1, 0x4f8: w, 0x4f9: h, 0x4fc: w, 0x4fd: h, 0x4fe: w / 2, 0x4ff: h / 2 };
+    const valueOf = (word) => (word >= 0x400 && word < 0x480 ? results[word - 0x400] : named[word] ?? (properties.get(word) || 0) | 0) || 0;
+    for (let index = 0; index < count; index += 1) {
+      const at = 6 + index * 8;
+      const word = list.getUint16(at, true);
+      const values = [1, 2, 3].map((place) => {
+        const value = list.getUint16(at + place * 2, true);
+        return word & (0x1000 << place) ? valueOf(value) : value;
+      });
+      const result = FORMULAS[word & 0x1fff]?.(...values);
+      results.push(Number.isFinite(result) ? result : 0);
+    }
+    return results;
+  }
+
+  // The letters of shape-view.js for the steps that are more than lines, curves, moves, and ends.
+  const SPECIAL = ["", "T", "U", "A", "B", "W", "V", "X", "Y", "Q", "F", "S"];
+
+  /** The path of a form, in the form that shape-view.js takes, or null. */
   function pathOf(properties) {
     const points = properties.get(`list ${0x145}`);
     if (!points || points.byteLength < 6) return null;
@@ -171,43 +206,71 @@
     const short = step === 4 || step === 0xfff0;
     const size = short ? 4 : 8;
     if (!short && step !== 8) return null;
-    const values = [];
-    for (let at = 6; at + size <= points.byteLength; at += size) {
-      const point = short ? [points.getInt16(at, true), points.getInt16(at + 2, true)] : [points.getInt32(at, true), points.getInt32(at + 4, true)];
-      // Such a number stands for the result of a formula.
-      if (!short && point.some((value) => value < -0x7ffff000)) return null;
-      values.push(point);
-    }
     const [left, top] = [0x140, 0x141].map((id) => (properties.get(id) || 0) | 0);
     const [right, bottom] = [0x142, 0x143].map((id) => (properties.get(id) ?? 21600) | 0);
-    const commands = [];
+    let results = null;
+    // The lowest numbers stand for the results of formulas.
+    const solve = (value) => {
+      if (value > -0x7fffff00) return value;
+      results ||= resultsOf(properties, { left, top, w: right - left, h: bottom - top });
+      return results[value + 0x80000000] || 0;
+    };
+    const values = [];
+    for (let at = 6; at + size <= points.byteLength; at += size)
+      values.push(short ? [points.getInt16(at, true), points.getInt16(at + 2, true)] : [points.getInt32(at, true), points.getInt32(at + 4, true)].map(solve));
+    const maker = ShapeView.pathMaker({ x: left, y: top });
     let next = 0;
     const take = (letter, count) => {
       const found = values.slice(next, next + count);
       next += count;
-      if (found.length === count) commands.push([letter, ...found.flat()]);
+      if (found.length === count) maker.step(letter, found.flat());
     };
     const steps = properties.get(`list ${0x146}`);
     if (steps && steps.byteLength >= 6) {
       for (let at = 6; at + 2 <= steps.byteLength; at += 2) {
         const word = steps.getUint16(at, true);
         const [kind, count] = [word >>> 13, word & 0x1fff];
-        if (kind === 0) for (let index = 0; index < Math.max(1, count); index += 1) take("L", 1);
-        else if (kind === 1) for (let index = 0; index < Math.max(1, count); index += 1) take("C", 3);
+        if (kind === 0) take("L", Math.max(1, count));
+        else if (kind === 1) take("C", Math.max(1, count) * 3);
         else if (kind === 2) take("M", 1);
-        else if (kind === 3) commands.push(["Z"]);
-        // Curves such as parts of an ellipse would leave the path in the wrong place. Lines and marks for editing do not.
-        else if (kind === 5 && ((word >>> 8) & 31) >= 1 && ((word >>> 8) & 31) <= 9) return null;
+        else if (kind === 3) maker.step("Z");
+        else if (kind === 4) maker.step("N");
+        else if (kind === 5) {
+          const letter = SPECIAL[(word >>> 8) & 31];
+          const amount = word & 255;
+          if (letter !== "T" && letter !== "U") {
+            if (letter) take(letter, amount);
+            continue;
+          }
+          for (let part = 0; part + 3 <= amount; part += 3) {
+            // Office writes where the arc starts and how far it goes, both against the clock.
+            const angles = values[next + 2];
+            const office = angles?.some(inParts);
+            if (office) values[next + 2] = angles.map((value) => (0 - value) / DEGREE);
+            take(office ? { T: "R", U: "O" }[letter] : letter, 3);
+          }
+        }
       }
     } else {
       const form = properties.get(0x144) ?? 1;
+      const curved = form === 2 || form === 3;
       take("M", 1);
-      while (next < values.length) take(form === 2 || form === 3 ? "C" : "L", form === 2 || form === 3 ? 3 : 1);
-      if (form === 1 || form === 3) commands.push(["Z"]);
+      take(curved ? "C" : "L", curved ? Math.floor((values.length - 1) / 3) * 3 : values.length - 1);
+      if (form === 1 || form === 3) maker.step("Z");
     }
+    // LibreOffice writes the arcs of newer shapes as lines, which leaves points over. Nothing can draw those.
+    if (results && next !== values.length) return null;
+    const form = maker.finish();
+    if (!form || !form.paths.some((path) => path.commands.length > 1)) return null;
     // Without an area of its own the path counts from 0 to its farthest points.
     const [w, h] = [right - left, bottom - top].map((length, axis) => length || Math.max(...values.slice(0, 50000).map((point) => point[axis])));
-    return commands.length > 1 && w > 0 && h > 0 ? { paths: [{ x: left, y: top, w, h, fill: "norm", stroke: true, commands }] } : null;
+    if (!(w > 0 && h > 0)) return null;
+    for (const path of form.paths) Object.assign(path, { w, h });
+    // Words stay in the first of the rooms that the form has for them.
+    const room = properties.get(`list ${0x157}`);
+    if (!room || room.byteLength < 22) return form;
+    const sides = [6, 10, 14, 18].map((at, index) => ((solve(room.getInt32(at, true)) - (index % 2 ? top : left)) / (index % 2 ? h : w)) * 100000);
+    return { ...form, guides: sides.map((side, index) => [`side${index}`, "*/", index % 2 ? "h" : "w", String(side), "100000"]), text: sides.map((_, index) => `side${index}`) };
   }
 
   const ENDS = [null, "triangle", "stealth", "diamond", "oval", "arrow"];
@@ -271,7 +334,7 @@
     if (on(0x2bf, 8)) {
       const angles = [0x2c1, 0x2c0].map((id) => signed(id, 0) / 65536);
       found.depth = Math.min(400, (signed(0x284, 0) + signed(0x285, 457200)) / 9525);
-      if (angles.some((angle) => Math.abs(angle) > 0.5)) found.view = { lat: -angles[0], lon: angles[1], rev: 0 };
+      if (angles.some((angle) => Math.abs(angle) > 0.5)) found.view = { lat: -angles[0], lon: angles[1], rev: 0, ...(off(0x2ff, 4) ? { distance: Math.abs(signed(0x2ce, 9000000)) / 9525 } : {}) };
       else {
         const [angle, amount] = [(signed(0x2d0, -135 * 65536) / 65536 / 180) * Math.PI, signed(0x2d1, 50) / 100];
         found.view = { slide: [-Math.cos(angle) * amount, Math.sin(angle) * amount] };
@@ -503,6 +566,8 @@
    * in it, and `finish` returns the objects.
    */
   function collector(data, view, context) {
+    // Excel 2007 and later also keep the form that XLSX files have. Older programs leave it as it was, so it may be out of date.
+    const current = data.length >= 20 && ((view.getUint32(16, true) >>> 8) & 15) >= 4;
     const parts = [];
     const objects = [];
     let size = 0;
@@ -584,9 +649,11 @@
         } else {
           const words = wordsOf(shape, lookOf({ ...shape, kind: "rect" }, context, pictures));
           // Where the form is not known, words keep at least the color behind them.
-          const look = words ? null : lookOf(shape, context, pictures) || (written?.value.trim() ? lookOf({ ...shape, kind: "rect" }, context, pictures) : null);
+          const original = current && !words && shape.properties.get(`list ${0x3a9}`);
+          const look = words ? null : lookOf(shape, context, pictures) || (original || written?.value.trim() ? lookOf({ ...shape, kind: "rect" }, context, pictures) : null);
           const { turn } = turnOf(shape.properties);
           if (look?.view && turn) look.view.turn = turn;
+          if (original) look.original = new Uint8Array(original.buffer, original.byteOffset, original.byteLength).slice();
           const looks = { ...place, ...turnOf(shape.properties), ...(look ? { shape: look } : {}) };
           if (words) items.push({ type: "text", ...looks, ...words });
           else if (written?.value.trim()) items.push({ type: "text", ...looks, ...runsOf(written, context), ...(written.center ? { center: true } : {}), ...(written.middle ? { middle: true } : {}) });

@@ -439,5 +439,51 @@
     return ["scatter", "bubble"].includes(chart.kind) ? pointSvg(chart) : axisSvg(chart);
   }
 
-  return { model, svg, MAX_POINTS };
+  /**
+   * The small chart inside a cell. `kind` is line, column, or stacked, where stacked only tells
+   * gains from losses. The drawing stretches to the size of the cell.
+   */
+  function sparkline({ kind, color, negative, markers, axis, low, high }, values) {
+    const points = values.slice(0, MAX_POINTS);
+    const numbers = points.filter(Number.isFinite);
+    if (!numbers.length) return "";
+    const [w, h] = [100, 30];
+    const ink = (value, usual) => (/^#[0-9a-f]{6}$/i.test(value || "") ? value : usual);
+    const main = ink(color, "#376092");
+    const round = (value) => Math.round(value * 100) / 100;
+    let body = "";
+    if (kind === "line") {
+      const [min, max] = [low ?? Math.min(...numbers), high ?? Math.max(...numbers)];
+      const x = (index) => round(points.length > 1 ? 2 + (index / (points.length - 1)) * (w - 4) : w / 2);
+      const y = (value) => round(max === min ? h / 2 : h - 3 - ((Math.max(min, Math.min(max, value)) - min) / (max - min)) * (h - 6));
+      if (axis && min < 0 && max > 0) body += `<path d="M0 ${y(0)}H${w}" stroke="#808080" stroke-width="0.75"/>`;
+      let open = false;
+      const path = points.map((value, index) => {
+        if (!Number.isFinite(value)) {
+          open = false;
+          return "";
+        }
+        const step = `${open ? "L" : "M"}${x(index)} ${y(value)}`;
+        open = true;
+        return step;
+      }).join("");
+      body += `<path d="${path}" fill="none" stroke="${main}" stroke-width="1.25"/>`;
+      // A line of no length with round ends stays a dot when the drawing is stretched.
+      if (markers || numbers.length === 1) body += `<path d="${points.map((value, index) => (Number.isFinite(value) ? `M${x(index)} ${y(value)}h0.01` : "")).join("")}" stroke="${main}" stroke-width="4" stroke-linecap="round"/>`;
+    } else {
+      const signs = kind === "stacked";
+      const heights = points.map((value) => (Number.isFinite(value) ? (signs ? Math.sign(value) : value) : 0));
+      const [min, max] = signs ? [-1, 1] : [Math.min(0, low ?? Math.min(...heights)), Math.max(0, high ?? Math.max(...heights))];
+      const y = (value) => (max === min ? h - 1 : 1 + ((max - Math.max(min, Math.min(max, value))) / (max - min)) * (h - 2));
+      const step = w / points.length;
+      heights.forEach((value, index) => {
+        if (!value) return;
+        const [top, bottom] = [Math.min(y(value), y(0)), Math.max(y(value), y(0))];
+        body += `<rect x="${round(index * step + step * 0.1)}" y="${round(top)}" width="${round(step * 0.8)}" height="${round(Math.max(0.75, bottom - top))}" fill="${value < 0 ? ink(negative, main) : main}"/>`;
+      });
+    }
+    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" aria-hidden="true">${body}</svg>`;
+  }
+
+  return { model, svg, sparkline, MAX_POINTS };
 });

@@ -5,10 +5,10 @@
 // Loaded as a classic script in the page and the worker, and as CommonJS from node:test.
 (function (root, factory) {
   const node = typeof module === "object" && module.exports;
-  const api = factory(node ? require("./binary-formula.js") : root.BinaryFormula);
+  const api = factory(node ? require("./binary-formula.js") : root.BinaryFormula, node ? require("./shape-view.js") : root.ShapeView);
   if (node) module.exports = api;
   else root.XlsObjects = api;
-})(typeof globalThis !== "undefined" ? globalThis : this, function (BinaryFormula) {
+})(typeof globalThis !== "undefined" ? globalThis : this, function (BinaryFormula, ShapeView) {
   "use strict";
 
   const MAX_POINTS = 1000;
@@ -98,7 +98,10 @@
           let area = null;
           eachPart(view, from, to, (part, at, last, count) => {
             if (part === 0xf009 && last - at >= 16) area = [0, 4, 8, 12].map((step) => view.getInt32(at + step, true));
-            else if (part === 0xf00a && last - at >= 8) shape.deleted = Boolean(view.getUint32(at + 4, true) & 8);
+            else if (part === 0xf00a && last - at >= 8) {
+              const flags = view.getUint32(at + 4, true);
+              Object.assign(shape, { deleted: Boolean(flags & 8), kind: ShapeView.NUMBERS[count] || "", flipH: Boolean(flags & 0x40), flipV: Boolean(flags & 0x80) });
+            }
             else if (part === 0xf00b || part === 0xf122) for (const [id, value] of readProperties(view, at, last, count)) shape.properties.set(id, value);
             else if (part === 0xf010 && last - at >= 18) {
               const [col, dx, row, dy, toCol, toDx, toRow, toDy] = Array.from({ length: 8 }, (_, index) => view.getUint16(at + 2 + index * 2, true));
@@ -138,6 +141,34 @@
   function cropOf(properties) {
     const [top, bottom, left, right] = [0x100, 0x101, 0x102, 0x103].map((id) => ((properties.get(id) || 0) | 0) / 65536);
     return [top, bottom, left, right].some((part) => Math.abs(part) > 0.0005) ? { top, bottom, left, right } : null;
+  }
+
+  /** How a shape looks, for shape-view.js, or null when its form is not known. */
+  function lookOf({ kind, flipH, flipV, properties }, { colorOf = () => null }) {
+    if (!kind) return null;
+    const color = (id, usual) => {
+      if (!properties.has(id)) return usual;
+      const value = properties.get(id);
+      if (value >>> 24 === 8) return colorOf(value & 0xffff) || usual;
+      return value >>> 24 & 0x10 ? usual : `#${[0, 8, 16].map((shift) => ((value >>> shift) & 255).toString(16).padStart(2, "0")).join("")}`;
+    };
+    // A switch counts only when the bit that says so is set as well.
+    const off = (id, bit) => {
+      const flags = properties.get(id) || 0;
+      return Boolean(flags & (bit << 16)) && !(flags & bit);
+    };
+    return {
+      kind, flipH, flipV, // Patterns and pictures are drawn as the color behind them.
+      fill: off(0x1bf, 0x10) ? "" : [1, 2, 3].includes(properties.get(0x180)) ? color(0x183, "#ffffff") : color(0x181, "#ffffff"),
+      dashed: (properties.get(0x1ce) || 0) > 0, 
+      opacity: properties.has(0x182) ? properties.get(0x182) / 65536 : 1,
+      line: off(0x1ff, 0x8) ? "" : color(0x1c0, "#000000"), width: (properties.get(0x1cb) ?? 9525) / 9525,
+    };
+  }
+
+  function turnOf(properties) {
+    const turn = (((properties.get(4) || 0) | 0) / 65536) % 360;
+    return turn ? { turn: (turn + 360) % 360, covers: true } : {};
   }
 
   // ---- Charts ----
@@ -359,10 +390,15 @@
         if (embedded) items.push({ type: "chart", ...place, chart: readChart(data, view, embedded.records, context) });
         else if (picture) {
           const crop = cropOf(shape.properties);
-          if (pictures[picture - 1]) items.push({ type: "image", ...place, ...(crop ? { crop } : {}), picture: picture - 1 });
+          if (pictures[picture - 1]) items.push({ type: "image", ...place, ...(crop ? { crop } : {}), ...turnOf(shape.properties), picture: picture - 1 });
           else plain += 1;
-        } else if (written?.value.trim()) items.push({ type: "text", ...place, ...runsOf(written, context) });
-        else plain += 1;
+        } else {
+          const look = lookOf(shape, context);
+          const looks = { ...place, ...turnOf(shape.properties), ...(look ? { shape: look } : {}) };
+          if (written?.value.trim()) items.push({ type: "text", ...looks, ...runsOf(written, context) });
+          else if (look && (kind == null || kind < 0x0b || kind === 0x1e) && (look.fill || look.line)) items.push({ type: "shape", ...looks });
+          else plain += 1;
+        }
       }
       return { items, plain };
     }

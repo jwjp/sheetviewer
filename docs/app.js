@@ -104,6 +104,8 @@
     columnStylesBySheet: [],
     richTextBySheet: [],
     conditionalRulesBySheet: [],
+    tableLooksBySheet: [],
+    sparklinesBySheet: [],
     conditionalFormats: null,
     defaultCellStyle: {},
     statCells: [],
@@ -875,6 +877,8 @@
       columnStyles: [],
       richText: [],
       conditionalRules: [],
+      tables: [],
+      sparklines: [],
       defaultStyle: context.defaultStyle || {},
     };
     for (let index = 0; index < workbook.SheetNames.length; index++) {
@@ -884,6 +888,8 @@
       result.columnStyles.push(part.columns);
       result.richText.push(part.runs);
       result.conditionalRules.push(part.rules);
+      result.tables.push(part.tables);
+      result.sparklines.push(part.sparklines);
       await yieldToUi();
     }
     return result;
@@ -1131,6 +1137,8 @@
       state.columnStylesBySheet = [];
       state.richTextBySheet = [];
       state.conditionalRulesBySheet = [];
+      state.tableLooksBySheet = [];
+      state.sparklinesBySheet = [];
       state.conditionalFormats = null;
       state.defaultCellStyle = {};
       state.freezeBySheet = [];
@@ -1215,6 +1223,8 @@
     state.columnStylesBySheet = cellStyles?.columnStyles || [];
     state.richTextBySheet = cellStyles?.richText || [];
     state.conditionalRulesBySheet = cellStyles?.conditionalRules || [];
+    state.tableLooksBySheet = cellStyles?.tables || [];
+    state.sparklinesBySheet = cellStyles?.sparklines || [];
     state.defaultCellStyle = cellStyles?.defaultStyle || {};
     state.freezeBySheet = window.CellStyles.freezePanes(workbook);
     state.outlineInfo = window.CellStyles.outlines?.(workbook) || [];
@@ -1540,12 +1550,14 @@
           ? t("empty.objects")
           : t("empty.cells");
     }
-    const total = objects.items.length + objects.plainShapes;
+    // Shapes without text are only on the grid.
+    const listed = objects.items.filter((item) => item.type !== "shape");
+    const total = listed.length + objects.plainShapes;
     elements.sheetObjects.classList.toggle("hidden", total === 0);
     elements.sheetObjects.open = !hasValues && total > 0;
     elements.sheetObjectsSummary.textContent = t("objects", { n: countLabel(total, "object") });
     elements.sheetObjectList.replaceChildren();
-    for (const item of objects.items) {
+    for (const item of listed) {
       const card = document.createElement("div");
       card.className = "sheet-object-card";
       const location = document.createElement("small");
@@ -1709,12 +1721,28 @@
   }
 
   function formattingAt(address, r, c) {
-    const base = state.stylesBySheet[state.activeIndex]?.get(address) ||
+    let base = state.stylesBySheet[state.activeIndex]?.get(address) ||
       state.rowStylesBySheet[state.activeIndex]?.get(r) ||
       state.columnStylesBySheet[state.activeIndex]?.get(c) ||
       state.defaultCellStyle;
+    for (const table of state.tableLooksBySheet[state.activeIndex] || []) {
+      const look = window.TableStyles.at(table, r, c);
+      if (look) base = window.TableStyles.under(base, state.defaultCellStyle, look);
+    }
     const conditional = conditionalFormatAt(r, c);
     return conditional ? { ...base, ...conditional } : base;
+  }
+
+  function sparklineGraphic(item) {
+    if (item.markup === undefined) {
+      const source = item.source.includes("!") ? item.source : `'${activeSheetName().replace(/'/g, "''")}'!${item.source}`;
+      const values = window.CellObjects.cellsOf(state.workbook, source).map((cell) => (cell?.t === "n" ? cell.v : null));
+      item.markup = window.ChartView.sparkline(item, values);
+    }
+    const graphic = document.createElement("span");
+    graphic.className = "cell-sparkline";
+    graphic.innerHTML = item.markup;
+    return graphic;
   }
 
   function createGridCell(r, c, matchSet, bounds) {
@@ -1788,6 +1816,11 @@
     if (formatting?.shrinkToFit && !formatting?.rotation && !showingFormula)
       element.classList.add("shrink-fit");
     element.append(content);
+    const sparkline = state.sparklinesBySheet[state.activeIndex]?.get(address);
+    if (sparkline) {
+      element.classList.add("has-sparkline");
+      element.append(sparklineGraphic(sparkline));
+    }
     const link = typeof cell?.l?.Target === "string" ? cell.l.Target : "";
     if (link) {
       element.classList.add("has-link");
@@ -1817,7 +1850,7 @@
     if (["is-number", "shows-formula", "shrink-fit"].some((name) => element.classList.contains(name)) ||
         !["", "left"].includes(textAlign) || whiteSpace === "pre-wrap" || covered.has(`${r}:${c}`)) return;
     const content = element.querySelector(".cell-content");
-    if (!content.textContent || content.style.transform || content.textContent.includes("\n")) return;
+    if (!content.textContent || content.style.transform) return;
     // Frozen columns stay in place, so the text must not cross their edge.
     const freezeEnd = state.freeze.colStart + state.freeze.cols;
     const last = c < freezeEnd ? freezeEnd : state.colCount;
@@ -1993,16 +2026,26 @@
       right = across(endColumn, item.toColPart) + (item.toColOff || 0) / EMU_PER_PIXEL;
       bottom = down(endRow, item.toRowPart) + (item.toRowOff || 0) / EMU_PER_PIXEL;
     } else if (item.extCx || item.extCy) {
-      right = left + Math.max(item.extCx || 0, 24 * EMU_PER_PIXEL) / EMU_PER_PIXEL;
-      bottom = top + Math.max(item.extCy || 0, 18 * EMU_PER_PIXEL) / EMU_PER_PIXEL;
+      right = left + Math.max(item.extCx || 0, item.type === "shape" ? 0 : 24 * EMU_PER_PIXEL) / EMU_PER_PIXEL;
+      bottom = top + Math.max(item.extCy || 0, item.type === "shape" ? 0 : 18 * EMU_PER_PIXEL) / EMU_PER_PIXEL;
     } else {
       right = left + 180;
       bottom = top + 100;
     }
-    const box = { left, top, width: Math.max(24, right - left), height: Math.max(18, bottom - top) };
-    if (!item.inner) return box;
-    const { x, y, w, h } = item.inner;
-    return { left: left + x * box.width, top: top + y * box.height, width: Math.max(8, w * box.width), height: Math.max(8, h * box.height) };
+    // Lines may have no height, and small shapes are drawn as small as they are.
+    const [wide, high] = item.type === "shape" ? [2, 2] : [24, 18];
+    let box = { left, top, width: Math.max(wide, right - left), height: Math.max(high, bottom - top) };
+    if (item.inner) {
+      const { x, y, w, h } = item.inner;
+      const least = item.type === "shape" ? 2 : 8;
+      box = { left: left + x * box.width, top: top + y * box.height, width: Math.max(least, w * box.width), height: Math.max(least, h * box.height) };
+    }
+    if (item.covers && item.turn % 180 >= 45 && item.turn % 180 < 135) {
+      // The place of something on its side is the place that it covers after it is turned.
+      const { width, height } = box;
+      box = { left: left + (width - height) / 2, top: top + (height - width) / 2, width: height, height: width };
+    }
+    return box;
   }
 
   /** Shows only the part of a picture that the file keeps, by moving the rest out of its box. */
@@ -2021,7 +2064,7 @@
     return red * 0.299 + green * 0.587 + blue * 0.114 > 200;
   }
 
-  function appendTextRuns(node, item) {
+  function appendTextRuns(node, item, onDark = false) {
     const runs = item.runs?.filter((run) => run.text) || [];
     if (!runs.length) {
       node.append(document.createTextNode(item.text || ""));
@@ -2031,7 +2074,7 @@
       const span = document.createElement("span");
       span.textContent = run.text;
       if (run.size) span.style.fontSize = `${run.size}px`;
-      if (run.color && !isPale(run.color)) span.style.color = run.color;
+      if (run.color && (onDark || !isPale(run.color))) span.style.color = run.color;
       if (run.bold) span.style.fontWeight = "700";
       node.append(span);
     }
@@ -2060,7 +2103,7 @@
     host.replaceChildren();
     const objects = state.objectsBySheet[state.activeIndex];
     if (!objects) return;
-    for (const item of objects.items) {
+    for (const item of objects.stacked || objects.items) {
       if (item.row >= state.rowCount || item.col >= state.colCount) continue;
       const box = objectBox(item);
       const node = document.createElement("div");
@@ -2069,6 +2112,11 @@
       node.style.top = `${box.top}px`;
       node.style.width = `${box.width}px`;
       node.style.height = `${box.height}px`;
+      if (item.turn) node.style.transform = `rotate(${item.turn}deg)`;
+      if (item.shape) {
+        node.classList.add("grid-object-shaped");
+        node.innerHTML = window.ShapeView.svg(item.shape, box.width, box.height);
+      }
       if (item.type === "image" && item.url) {
         const picture = document.createElement("img");
         picture.src = item.url;
@@ -2076,7 +2124,14 @@
         if (item.crop) cropPicture(picture, item.crop);
         node.append(picture);
       } else if (item.type === "text") {
-        appendTextRuns(node, item);
+        const text = document.createElement("div");
+        text.className = `grid-object-words${item.middle ? " is-middle" : ""}${item.center ? " is-center" : ""}`;
+        const words = document.createElement("div");
+        appendTextRuns(words, item, Boolean(item.shape?.fill && !isPale(item.shape.fill)));
+        text.append(words);
+        node.append(text);
+      } else if (item.type === "shape") {
+        // Nothing but the drawing.
       } else if (item.chartData) {
         node.classList.add("grid-object-chart-drawn");
         node.append(chartGraphic(item.chartData));

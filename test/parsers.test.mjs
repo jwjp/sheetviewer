@@ -204,7 +204,7 @@ test("drawings place images and chart previews from xlsx packages", () => {
   assert.equal(text.text, "Hello drawing");
   assert.equal(text.runs[0].size, 18);
   assert.equal(text.runs[0].bold, true);
-  assert.equal(text.runs[0].color, "#C0392B");
+  assert.equal(text.runs[0].color, "#c0392b");
   assert.equal(text.extCx, 1828800);
   assert.equal(chart.type, "image");
   assert.equal(chart.chart, true);

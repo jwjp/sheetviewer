@@ -4,6 +4,15 @@
 
 ## Unreleased
 
+## 0.1.36 — Shapes, table styles, sparklines, and faster opening
+
+- Draw rectangles, ellipses, lines, arrows, and other common shapes of XLSX, XLSM, XLS, and ODS files with their fill, line, and rotation, and put the text of a shape on it.
+- Show the style of Excel tables, built in or made in the workbook, in XLSX and XLSM files.
+- Draw sparklines, the small charts inside cells, in XLSX and XLSM files.
+- Open large XLSX files much faster. A file with 720,000 cells took 18.5 seconds and now takes about 4.
+- Show the formatting and drawings of files saved as "Strict Open XML Spreadsheet".
+- Let text that ends with a line break run over the empty cells next to it too.
+
 ## 0.1.35 — Pictures, charts, and conditional formats in every format
 
 - Show the pictures, text boxes, and charts of XLS and ODS files, also WMF and EMF pictures, cropped pictures, and pictures in groups.

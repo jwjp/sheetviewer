@@ -215,6 +215,31 @@ test("pictures, charts, and conditional formats of an ODS file are shown", async
   await expect(page.locator(".grid-object svg rect").nth(1)).toBeAttached();
 });
 
+test("shapes, a table style, and a sparkline of an XLSX file are drawn", async ({ page }) => {
+  const zip = await JSZip.loadAsync(workbookFile("a.xlsx", { S: [["Name", "Sum"], ["a", 1], ["b", 3]] }).buffer);
+  const MAIN = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+  const DOC = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+  const DRAW = "http://schemas.openxmlformats.org/drawingml/2006";
+  const path = "xl/worksheets/sheet1.xml";
+  const sheet = await zip.file(path).async("string");
+  zip.file(path, sheet.replace("</worksheet>", `<drawing xmlns:r="${DOC}" r:id="rIdD"/><tableParts count="1"><tablePart xmlns:r="${DOC}" r:id="rIdT"/></tableParts>
+    <extLst><ext><x14:sparklineGroups xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main" xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main"><x14:sparklineGroup type="column"><x14:sparklines><x14:sparkline><xm:f>S!B2:B3</xm:f><xm:sqref>C2</xm:sqref></x14:sparkline></x14:sparklines></x14:sparklineGroup></x14:sparklineGroups></ext></extLst></worksheet>`));
+  zip.file("xl/worksheets/_rels/sheet1.xml.rels", `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdD" Type="${DOC}/drawing" Target="../drawings/drawing1.xml"/><Relationship Id="rIdT" Type="${DOC}/table" Target="../tables/table1.xml"/></Relationships>`);
+  zip.file("xl/tables/table1.xml", `<table xmlns="${MAIN}" id="1" name="T" displayName="T" ref="A1:B3"><autoFilter ref="A1:B3"/><tableColumns count="2"><tableColumn id="1" name="Name"/><tableColumn id="2" name="Sum"/></tableColumns><tableStyleInfo name="TableStyleMedium2" showRowStripes="1"/></table>`);
+  zip.file("xl/drawings/drawing1.xml", `<xdr:wsDr xmlns:xdr="${DRAW}/spreadsheetDrawing" xmlns:a="${DRAW}/main"><xdr:twoCellAnchor><xdr:from><xdr:col>3</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>4</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:to><xdr:col>4</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>7</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to>
+    <xdr:sp><xdr:spPr><a:prstGeom prst="ellipse"/><a:solidFill><a:srgbClr val="FF8800"/></a:solidFill></xdr:spPr></xdr:sp></xdr:twoCellAnchor></xdr:wsDr>`);
+  await page.setInputFiles("#fileInput", { name: "drawn.xlsx", mimeType: "application/octet-stream", buffer: await zip.generateAsync({ type: "nodebuffer" }) });
+  const cell = (r, c) => page.locator(`.grid-cell[data-row="${r}"][data-col="${c}"]`);
+  await expect(cell(0, 1)).toHaveCSS("color", "rgb(255, 255, 255)");
+  await expect(cell(2, 1)).not.toHaveCSS("color", "rgb(255, 255, 255)");
+  await expect(page.locator(".grid-object ellipse")).toBeVisible();
+  await expect(page.locator(".grid-object g")).toHaveAttribute("fill", "#ff8800");
+  await expect(cell(1, 2).locator("svg rect")).toHaveCount(2);
+  // The small chart stays inside its cell.
+  const [outer, inner] = [await cell(1, 2).boundingBox(), await cell(1, 2).locator("svg").boundingBox()];
+  expect(inner.x >= outer.x && inner.y >= outer.y && inner.x + inner.width <= outer.x + outer.width && inner.y + inner.height <= outer.y + outer.height).toBe(true);
+});
+
 test("a file opened while the password is asked takes over", async ({ page }) => {
   const plain = workbookFile("open.xlsx", { Data: [["plain"]] });
   const locked = (name, password) => ({ ...plain, name, buffer: lockOffice(plain.buffer, password) });

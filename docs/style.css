@@ -861,9 +861,47 @@ input:focus-visible,
   object-fit: contain;
   background: #fff;
 }
-.grid-object-text {
+.has-sparkline {
+  position: relative;
+}
+.cell-sparkline {
+  position: absolute;
+  inset: 2px 3px;
+  pointer-events: none;
+}
+.cell-sparkline > svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.cell-sparkline path {
+  vector-effect: non-scaling-stroke;
+}
+.grid-object-shape,
+.grid-object-text.grid-object-shaped {
+  overflow: visible;
+  background: none;
+}
+.grid-object-shaped > svg {
+  position: absolute;
+  inset: 0;
+  overflow: visible;
+}
+.grid-object-words {
+  position: relative;
+  height: 100%;
+  box-sizing: border-box;
   padding: 4px 6px;
   overflow: auto;
+}
+.grid-object-words.is-middle {
+  display: grid;
+  align-content: safe center;
+}
+.grid-object-words.is-center {
+  text-align: center;
+}
+.grid-object-text {
   background: #ffffffcc;
   color: #24343c;
   font-size: calc(12px * var(--grid-zoom, 1));

@@ -2,11 +2,10 @@
 // cell-rules.js and cell-objects.js take. It reads XML, so it runs in the page and not in the worker.
 // Loaded as a classic script in the browser and as CommonJS from node:test.
 (function (root, factory) {
-  const node = typeof module === "object" && module.exports;
-  const api = factory(node ? require("./shape-view.js") : root.ShapeView);
-  if (node) module.exports = api;
+  const api = factory();
+  if (typeof module === "object" && module.exports) module.exports = api;
   else root.OdsParts = api;
-})(typeof globalThis !== "undefined" ? globalThis : this, function (ShapeView) {
+})(typeof globalThis !== "undefined" ? globalThis : this, function () {
   "use strict";
 
   const EMU_PER_POINT = 12700;
@@ -295,33 +294,275 @@
 
   // ---- What stands on the sheets ----
 
+  const LINES = new Set(["line", "connector", "measure"]);
   const SHAPES = new Set(["custom-shape", "rect", "ellipse", "circle", "caption", "line", "polyline", "polygon", "path", "connector", "regular-polygon", "measure"]);
 
-  const KINDS = {
-    rectangle: "rect", "round-rectangle": "roundRect", "isosceles-triangle": "triangle", "right-triangle": "rtTriangle", cross: "plus",
-    "right-arrow": "rightArrow", "left-arrow": "leftArrow", "up-arrow": "upArrow", "down-arrow": "downArrow", "left-right-arrow": "leftRightArrow",
-    "pentagon-right": "homePlate", "flowchart-process": "rect", "flowchart-decision": "diamond", "flowchart-terminator": "roundRect",
-    "flowchart-data": "parallelogram", "rectangular-callout": "rect", "round-rectangular-callout": "roundRect", "round-callout": "ellipse", circle: "ellipse",
+  const NAMED = { left: () => 0, top: () => 0, pi: () => Math.PI, hasstroke: () => 1, hasfill: () => 1 };
+  const FUNCTIONS = {
+    abs: Math.abs, sqrt: (value) => Math.sqrt(Math.max(0, value)), sin: Math.sin, cos: Math.cos, tan: Math.tan, atan: Math.atan,
+    atan2: Math.atan2, min: Math.min, max: Math.max, if: (test, yes, no) => (test > 0 ? yes : no),
   };
 
+  /** Gives the numbers behind words such as "?f3", "$0", and "logwidth" in the path of a custom shape. */
+  function numbersOf(geometry, size) {
+    const box = (geometry.getAttribute("svg:viewBox") || "").trim().split(/\s+/).map(Number);
+    const [left = 0, top = 0, w = 0, h = 0] = box;
+    const settings = (geometry.getAttribute("draw:modifiers") || "").trim().split(/\s+/).map(Number);
+    const formulas = new Map(named(geometry, "equation").map((node) => [node.getAttribute("draw:name"), node.getAttribute("draw:formula") || ""]));
+    const known = new Map();
+    const words = {
+      ...NAMED, left: () => left, top: () => top, right: () => left + w, bottom: () => top + h, xstretch: () => 0, ystretch: () => 0,
+      width: () => w || size.w, height: () => h || size.h, logwidth: () => size.w, logheight: () => size.h,
+    };
+    const get = (word) => {
+      if (word[0] === "$") return settings[Number(word.slice(1))] || 0;
+      if (word[0] === "?") {
+        const name = word.slice(1);
+        if (!known.has(name)) {
+          // A formula that needs itself is 0.
+          known.set(name, 0);
+          known.set(name, formulas.has(name) ? calculate(formulas.get(name)) : 0);
+        }
+        return known.get(name);
+      }
+      return Object.hasOwn(words, word) ? words[word]() : Number(word) || 0;
+    };
+    function calculate(text) {
+      const tokens = text.match(/\?\w+|\$\d+|\d*\.?\d+(?:e[+-]?\d+)?|[a-z]\w*|[-+*/(),]/gi) || [];
+      let at = 0;
+      const single = () => {
+        const token = tokens[at++];
+        if (token === "-") return -single();
+        if (token === "+") return single();
+        if (token === "(") {
+          const value = sum();
+          at += 1;
+          return value;
+        }
+        if (token === undefined) return 0;
+        if (tokens[at] === "(" && Object.hasOwn(FUNCTIONS, token)) {
+          const values = [];
+          do {
+            at += 1;
+            values.push(sum());
+          } while (tokens[at] === ",");
+          at += 1;
+          return FUNCTIONS[token](...values);
+        }
+        return get(token);
+      };
+      const product = () => {
+        let value = single();
+        while (tokens[at] === "*" || tokens[at] === "/") {
+          if (tokens[at++] === "*") value *= single();
+          else {
+            const by = single();
+            value = by ? value / by : 0;
+          }
+        }
+        return value;
+      };
+      function sum() {
+        let value = product();
+        while (tokens[at] === "+" || tokens[at] === "-") value += tokens[at++] === "+" ? product() : -product();
+        return value;
+      }
+      const value = sum();
+      return Number.isFinite(value) ? value : 0;
+    }
+    return { get, area: { x: left, y: top, w: w || size.w, h: h || size.h } };
+  }
+
+  const PART = 60000;
+  const degrees = (y, x) => (Math.atan2(y, x) / Math.PI) * 180;
+
+  /** The path of a custom shape, in the form that shape-view.js takes, or null. */
+  function customPath(geometry, size) {
+    const text = geometry?.getAttribute("draw:enhanced-path");
+    if (!text) return null;
+    const { get, area } = numbersOf(geometry, size);
+    const paths = [];
+    const fresh = () => ({ ...area, fill: "norm", stroke: true, commands: [] });
+    let path = fresh();
+    let [x, y] = [0, 0];
+    const add = (...command) => {
+      path.commands.push(command);
+      if (command[0] !== "Z" && command[0] !== "A") [x, y] = command.slice(-2);
+    };
+    // A part of an ellipse around a middle, from one angle on. `joined` draws a line to its start.
+    const round = (middleX, middleY, rx, ry, start, sweep, joined) => {
+      const place = (angle) => {
+        const inner = Math.atan2(rx * Math.sin((angle / 180) * Math.PI), ry * Math.cos((angle / 180) * Math.PI));
+        return [middleX + rx * Math.cos(inner), middleY + ry * Math.sin(inner)];
+      };
+      add(joined ? "L" : "M", ...place(start));
+      add("A", rx, ry, start * PART, sweep * PART);
+      [x, y] = place(start + sweep);
+    };
+    const COUNTS = { M: 2, L: 2, C: 6, Q: 4, T: 6, U: 6, A: 8, B: 8, W: 8, V: 8, X: 2, Y: 2, G: 4 };
+    for (const [, letter, rest] of text.matchAll(/([A-Z])([^A-Z]*)/g)) {
+      if (letter === "Z") add("Z");
+      else if (letter === "N") {
+        if (path.commands.length) paths.push(path);
+        path = fresh();
+      } else if (letter === "F") path.fill = "none";
+      else if (letter === "S") path.stroke = false;
+      const count = COUNTS[letter];
+      if (!count) continue;
+      const values = (rest.match(/\?\w+|\$\d+|-?\d*\.?\d+(?:e[+-]?\d+)?|[a-z]+/gi) || []).map(get);
+      for (let at = 0, turn = 0; at + count <= values.length; at += count, turn += 1) {
+        const part = values.slice(at, at + count);
+        if (letter === "M") add(at ? "L" : "M", ...part);
+        else if ("LCQ".includes(letter)) add(letter, ...part);
+        else if (letter === "T" || letter === "U") {
+          const [middleX, middleY, rx, ry, from, to] = part;
+          const sweep = Math.abs(to - from) >= 360 ? 360 : (((to - from) % 360) + 360) % 360;
+          round(middleX, middleY, rx, ry, from, sweep, letter === "T" && path.commands.length);
+        } else if ("ABWV".includes(letter)) {
+          const [x1, y1, x2, y2, x3, y3, x4, y4] = part;
+          const [middleX, middleY] = [(x1 + x2) / 2, (y1 + y2) / 2];
+          const [from, to] = [degrees(y3 - middleY, x3 - middleX), degrees(y4 - middleY, x4 - middleX)];
+          const forward = (((to - from) % 360) + 360) % 360;
+          const sweep = letter === "W" || letter === "V" ? forward || 360 : forward ? forward - 360 : -360;
+          round(middleX, middleY, Math.abs(x2 - x1) / 2, Math.abs(y2 - y1) / 2, from, sweep, (letter === "A" || letter === "W") && path.commands.length);
+        } else if (letter === "G") {
+          const [rx, ry, from, sweep] = part;
+          const inner = Math.atan2(rx * Math.sin((from / 180) * Math.PI), ry * Math.cos((from / 180) * Math.PI));
+          round(x - rx * Math.cos(inner), y - ry * Math.sin(inner), rx, ry, from, sweep, true);
+        } else {
+          // A quarter of an ellipse. The ones that follow leave the other way.
+          const [toX, toY] = part;
+          const flat = (letter === "X") !== Boolean(turn % 2);
+          const bend = 0.5523;
+          if (flat) add("C", x + (toX - x) * bend, y, toX, toY - (toY - y) * bend, toX, toY);
+          else add("C", x, y + (toY - y) * bend, toX - (toX - x) * bend, toY, toX, toY);
+        }
+      }
+    }
+    if (path.commands.length) paths.push(path);
+    return paths.length ? { paths } : null;
+  }
+
+  /** The path of a line with corners, a freeform, or an outline, or null. */
+  function drawnPath(shape) {
+    const [x, y, w, h] = (shape.getAttribute("svg:viewBox") || "").trim().split(/\s+/).map(Number);
+    if (!Number.isFinite(h)) return null;
+    // A line that is quite level has no height of its own.
+    const path = { x, y, w: w || 1, h: h || 1, fill: "norm", stroke: true, commands: [] };
+    if (shape.localName !== "path") {
+      const numbers = (shape.getAttribute("draw:points") || "").match(/-?[\d.]+/g)?.map(Number) || [];
+      for (let at = 0; at + 2 <= numbers.length; at += 2) path.commands.push([at ? "L" : "M", numbers[at], numbers[at + 1]]);
+      if (shape.localName === "polygon") path.commands.push(["Z"]);
+      else path.fill = "none";
+    } else path.commands = svgCommands(shape.getAttribute("svg:d") || "");
+    return path.commands.length > 1 ? { paths: [path] } : null;
+  }
+
+  /** An SVG path in the few commands that shape-view.js knows. */
+  function svgCommands(text) {
+    const commands = [];
+    const COUNTS = { M: 2, L: 2, H: 1, V: 1, C: 6, S: 4, Q: 4, T: 2, A: 7, Z: 0 };
+    let [x, y, startX, startY, bendX, bendY, before] = [0, 0, 0, 0, 0, 0, ""];
+    for (const [, sign, rest] of text.matchAll(/([MLHVCSQTAZ])([^MLHVCSQTAZ]*)/gi)) {
+      const letter = sign.toUpperCase();
+      const own = sign !== letter;
+      const numbers = rest.match(/-?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?/gi)?.map(Number) || [];
+      const count = COUNTS[letter];
+      if (!count) {
+        commands.push(["Z"]);
+        [x, y, before] = [startX, startY, "Z"];
+        continue;
+      }
+      for (let at = 0; at + count <= numbers.length; at += count) {
+        let part = numbers.slice(at, at + count);
+        if (letter === "H") part = [part[0] + (own ? x : 0), y];
+        else if (letter === "V") part = [x, part[0] + (own ? y : 0)];
+        else if (letter === "A") part = [part[5] + (own ? x : 0), part[6] + (own ? y : 0)];
+        else if (own) part = part.map((value, index) => value + (index % 2 ? y : x));
+        const mirrored = (letters) => (letters.includes(before) ? [2 * x - bendX, 2 * y - bendY] : [x, y]);
+        let command = letter === "M" && !at ? "M" : "L";
+        if (letter === "S") part = [...mirrored("CS"), ...part];
+        if (letter === "T") part = [...mirrored("QT"), ...part];
+        if ("CS".includes(letter)) command = "C";
+        if ("QT".includes(letter)) command = "Q";
+        commands.push([command, ...part]);
+        [bendX, bendY] = part.slice(-4);
+        [x, y] = part.slice(-2);
+        if (command === "M") [startX, startY] = [x, y];
+        before = letter;
+      }
+    }
+    return commands;
+  }
+
+  /** The end of a line by the name of its form, which LibreOffice and others choose freely. */
+  function endOf(name, width, line) {
+    if (!name) return null;
+    const type = /oval|circle|kreis/i.test(name) ? "oval" : /diamond|square|raute/i.test(name) ? "diamond" : /concave|stealth/i.test(name) ? "stealth"
+      : /open|line.?arrow|dimension/i.test(name) ? "arrow" : "triangle";
+    const size = Math.max(2, Math.min(12, (width || 9525 * 6) / 9525 / Math.max(2, line)));
+    return { type, w: size, len: size };
+  }
+
+  const percent = (text) => (text ? parseFloat(text) / 100 : 1);
+
+  function gradientOf(node) {
+    if (!node) return null;
+    const ink = (side) => {
+      const hex = solid(node.getAttribute(`draw:${side}-color`));
+      const strength = percent(node.getAttribute(`draw:${side}-intensity`));
+      return hex && `#${[1, 3, 5].map((at) => Math.round(parseInt(hex.slice(at, at + 2), 16) * strength).toString(16).padStart(2, "0")).join("")}`;
+    };
+    const [first, last] = [ink("start"), ink("end")];
+    if (!first || !last) return null;
+    const border = percent(node.getAttribute("draw:border") || "0%");
+    const angle = node.getAttribute("draw:angle") || "0";
+    // Without a unit the number counts tenths of a degree.
+    const turned = /[a-z]/i.test(angle) ? parseFloat(angle) * (angle.endsWith("rad") ? 180 / Math.PI : 1) : Number(angle) / 10;
+    const style = node.getAttribute("draw:style");
+    if (style === "axial") {
+      return { angle: 90 - turned, stops: [{ at: border / 2, color: first }, { at: 0.5, color: last }, { at: 1 - border / 2, color: first }] };
+    }
+    if (style && style !== "linear") return { radial: true, stops: [{ at: 0, color: last }, { at: 1 - border, color: first }] };
+    return { angle: 90 - turned, stops: [{ at: border, color: first }, { at: 1, color: last }] };
+  }
+
   /** How a shape looks, for shape-view.js, or null when its form is not known. */
-  function lookOf(shape, property) {
+  function lookOf(shape, book, size) {
     const [geometry] = named(shape, "enhanced-geometry");
-    const type = geometry?.getAttribute("draw:type") || "";
-    const [, number] = /^mso-spt(\d+)$/.exec(type) || [];
-    const plain = { frame: "rect", rect: "rect", ellipse: "ellipse", circle: "ellipse", caption: "rect", line: "line" }[shape.localName];
-    const kind = plain || (number ? ShapeView.NUMBERS[number] : KINDS[type] || type.replace(/^ooxml-/, "")) || "";
-    if (!ShapeView.known(kind) || shape.getAttribute("draw:transform")) return null;
-    const get = (name) => property("graphic", shape.getAttribute("draw:style-name"), name);
+    const plain = { frame: "rect", rect: "rect", ellipse: "ellipse", circle: "ellipse", caption: "rect", line: "line", measure: "line" }[shape.localName];
+    const path = plain ? null : geometry ? customPath(geometry, size)
+      : drawnPath(shape);
+    const kind = plain || (shape.localName === "connector" && !path ? "line" : "");
+    if (!kind && !path) return null;
+    const get = (name) => book.property("graphic", shape.getAttribute("draw:style-name"), name);
     const own = shape.localName === "frame" ? "none" : "solid";
     const flag = (name) => geometry?.getAttribute(name) === "true";
     const [x1, y1, x2, y2] = ["x1", "y1", "x2", "y2"].map((name) => emu(shape.getAttribute(`svg:${name}`)));
+    const gradient = get("draw:fill") === "gradient" ? gradientOf(book.drawn("gradient", get("draw:fill-gradient-name"))) : null;
+    const width = emu(get("svg:stroke-width")) / 9525 || 1;
+    const line = (get("draw:stroke") || own) === "none" ? "" : solid(get("svg:stroke-color")) || "#3465a4";
+    const ends = ["start", "end"].map((side) => endOf(get(`draw:marker-${side}`), emu(get(`draw:marker-${side}-width`)), width));
+    const connected = shape.localName === "connector";
     return {
-      kind, fill: (get("draw:fill") || own) === "solid" ? solid(get("draw:fill-color")) || (own === "solid" ? "#729fcf" : "") : "",
-      opacity: get("draw:opacity") ? parseFloat(get("draw:opacity")) / 100 : 1,
-      line: (get("draw:stroke") || own) === "none" ? "" : solid(get("svg:stroke-color")) || "#3465a4", width: emu(get("svg:stroke-width")) / 9525 || 1, dashed: get("draw:stroke") === "dash",
+      kind, ...(path ? { path } : {}),
+      fill: connected ? "" : gradient ? gradient.stops[0].color : (get("draw:fill") || own) === "solid" ? solid(get("draw:fill-color")) || (own === "solid" ? "#729fcf" : "") : "",
+      ...(gradient ? { gradient } : {}), opacity: percent(get("draw:opacity")), line, width, dashed: get("draw:stroke") === "dash",
+      ...(ends[0] ? { start: ends[0] } : {}), ...(ends[1] ? { end: ends[1] } : {}),
       flipH: kind === "line" ? x2 < x1 : flag("draw:mirror-horizontal"), flipV: kind === "line" ? y2 < y1 : flag("draw:mirror-vertical"),
     };
+  }
+
+  /** Where a shape stands that is turned: around its corner first, and then moved. */
+  function turnedPlace(shape, size) {
+    const text = shape.getAttribute("draw:transform") || "";
+    if (!text) return null;
+    const angle = Number(/rotate\s*\(\s*(-?[\d.e-]+)/i.exec(text)?.[1]) || 0;
+    const [, left, top] = /translate\s*\(\s*(\S+?)[\s,]+(\S+?)\s*\)/i.exec(text) || [];
+    const [x, y] = [size.w / 2, size.h / 2];
+    const middle = [x * Math.cos(angle) + y * Math.sin(angle) + emu(left), y * Math.cos(angle) - x * Math.sin(angle) + emu(top)];
+    const turn = ((((-angle * 180) / Math.PI) % 360) + 360) % 360;
+    return { colOff: Math.round(middle[0] - x), rowOff: Math.round(middle[1] - y), ...(Math.round(turn * 10) % 3600 ? { turn } : {}) };
   }
 
   function textRuns(shape, property) {
@@ -372,9 +613,10 @@
 
   /**
    * The objects of every table, and the pictures that they show. `files` holds the bytes at
-   * `neededPaths`, `parse` reads XML, and `property` finds a property of a named style.
+   * `neededPaths`, `parse` reads XML, and `book` finds the properties of named styles.
    */
-  function objectsOf(tables, files, parse, property) {
+  function objectsOf(tables, files, parse, book) {
+    const { property } = book;
     const pictures = [];
     const known = new Map();
     const picture = (path) => {
@@ -402,7 +644,13 @@
         } : {}),
       };
       delete at.inCell;
-      if (kind === "line") {
+      const size = { w: at.extCx, h: at.extCy };
+      const turned = turnedPlace(shape, size);
+      if (turned) {
+        for (const name of ["toRow", "toCol", "toRowOff", "toColOff"]) delete at[name];
+        Object.assign(at, turned);
+      }
+      if (LINES.has(kind)) {
         const [x1, y1, x2, y2] = ["x1", "y1", "x2", "y2"].map((side) => emu(shape.getAttribute(`svg:${side}`)));
         Object.assign(at, { colOff: Math.min(x1, x2), rowOff: Math.min(y1, y2), extCx: Math.abs(x2 - x1), extCy: Math.abs(y2 - y1) });
       }
@@ -415,7 +663,7 @@
       if (chart) found.items.push({ type: "chart", name, ...at, chart });
       else if (image != null) found.items.push({ type: "image", name, ...at, picture: image });
       else {
-        const look = lookOf(shape, property);
+        const look = lookOf(shape, book, size);
         const middle = property("graphic", shape.getAttribute("draw:style-name"), "draw:textarea-vertical-align") === "middle";
         const looks = { ...at, ...(look ? { shape: look } : {}) };
         if (written) found.items.push({ type: "text", ...looks, ...written, ...(middle ? { middle } : {}) });

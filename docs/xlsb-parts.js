@@ -27,6 +27,8 @@
   const ICON_SETS = ["3Arrows", "3ArrowsGray", "3Flags", "3TrafficLights1", "3TrafficLights2", "3Signs", "3Symbols", "3Symbols2",
     "4Arrows", "4ArrowsGray", "4RedToBlack", "4Rating", "4TrafficLights", "5Arrows", "5ArrowsGray", "5Rating", "5Quarters"];
   const TEXT_RULES = ["containsText", "notContainsText", "beginsWith", "endsWith"];
+  const TABLE_PARTS = ["wholeTable", "headerRow", "totalRow", "firstColumn", "lastColumn", "firstRowStripe", "secondRowStripe",
+    "firstColumnStripe", "secondColumnStripe", "firstHeaderCell", "lastHeaderCell", "firstTotalCell", "lastTotalCell"];
   const MAX_RANGES = 8192;
 
   const escape = (text) => String(text)
@@ -203,6 +205,8 @@
         case 7: line("bottom"); break;
         case 8: line("left"); break;
         case 9: line("right"); break;
+        case 0xb: line("vertical"); break;
+        case 0xc: line("horizontal"); break;
         case 0x18: font.name = from.text(from.word()); break;
         case 0x19: font.bold = from.word() >= 600; break;
         case 0x1a: font.under = from.word(); break;
@@ -222,6 +226,7 @@
   function readStyles(content) {
     const parts = { fonts: [], fills: [], borders: [], cellXfs: [], dxfs: [] };
     const fonts = [];
+    const looks = [];
     let inCells = false;
     eachRecord(content, (kind, from) => {
       // Something unreadable keeps its place, so that the others keep their numbers.
@@ -238,11 +243,19 @@
       else if (kind === 618) inCells = false;
       else if (kind === 47 && inCells) keep(parts.cellXfs, readFormat, "<xf/>");
       else if (kind === 507) keep(parts.dxfs, readDifference, "<dxf/>");
+      else if (kind === 510) {
+        from.skip(6);
+        looks.push({ name: from.text(), parts: [] });
+      } else if (kind === 512) {
+        const [type, size, dxfId] = [TABLE_PARTS[from.long()], from.long(), from.long()];
+        if (type) looks.at(-1)?.parts.push(`<tableStyleElement${attributes({ type, size, dxfId })}/>`);
+      }
     });
     parts.fonts = fonts.map((font) => fontXml(font));
     return {
       fonts,
-      xml: `<styleSheet ${NAMESPACES}>${Object.entries(parts).map(([name, list]) => `<${name}>${list.join("")}</${name}>`).join("")}</styleSheet>`,
+      xml: `<styleSheet ${NAMESPACES}>${Object.entries(parts).map(([name, list]) => `<${name}>${list.join("")}</${name}>`).join("")}<tableStyles>${
+        looks.map(({ name, parts: own }) => `<tableStyle${attributes({ name })}>${own.join("")}</tableStyle>`).join("")}</tableStyles></styleSheet>`,
     };
   }
 
@@ -307,6 +320,26 @@
 
   // ---- Sheets ----
 
+  /** The area of a table and the name of its style. */
+  function readTable(content) {
+    let area = "";
+    let style = "";
+    eachRecord(content, (kind, from) => {
+      if (kind === 343) {
+        const [top, bottom, left, right] = [from.long(), from.long(), from.long(), from.long()];
+        from.skip(8);
+        area = attributes({ ref: areaOf({ top, bottom, left, right }), headerRowCount: from.long(), totalsRowCount: from.long() });
+      } else if (kind === 513) {
+        const flags = from.word();
+        style = `<tableStyleInfo${attributes({
+          name: from.text(), showFirstColumn: Boolean(flags & 1), showLastColumn: Boolean(flags & 2),
+          showRowStripes: Boolean(flags & 4), showColumnStripes: Boolean(flags & 8),
+        })}/>`;
+      }
+    });
+    return `<table ${NAMESPACES}${area}>${style}</table>`;
+  }
+
   function readSheet(content, { texts, fonts, sheetOf, nameOf }) {
     const cells = [];
     const columns = [];
@@ -316,6 +349,7 @@
     const filter = [];
     let outline = "";
     let drawing = "";
+    const tables = [];
     let row = -1;
     let col = -1;
     let line = null;
@@ -478,13 +512,14 @@
         rule.parts.push(`<cfvo${attributes({ type, val: type === "min" || type === "max" ? null : own, gte: above && rule.values.type === "iconSet" ? 0 : null })}/>`);
       } else if (kind === 564 && rule) rule.parts.push(`<color${from.color()}/>`);
       else if (kind === 64) check(from, data);
+      else if (kind === 661) tables.push(`<tablePart${attributes({ "r:id": from.text() })}/>`);
       else if (kind === 550) drawing = `<drawing${attributes({ "r:id": from.text() })}/>`;
     });
     endRow();
     return `<worksheet ${NAMESPACES}>${outline}<sheetViews>${views.map(({ selected, pane }) =>
       `<sheetView${attributes({ tabSelected: selected })}>${pane}</sheetView>`).join("")}</sheetViews>` +
       `<cols>${columns.join("")}</cols><sheetData>${cells.join("")}</sheetData>${filter.join("")}${rules.join("")}` +
-      `<dataValidations>${checks.join("")}</dataValidations>${drawing}</worksheet>`;
+      `<dataValidations>${checks.join("")}</dataValidations>${drawing}<tableParts>${tables.join("")}</tableParts></worksheet>`;
   }
 
   /** Adds the XML parts to the files of a workbook that SheetJS read with `bookFiles`. */
@@ -504,10 +539,12 @@
     const textOf = (content) => (typeof content === "string" ? content : new TextDecoder().decode(new Uint8Array(content)));
     for (const path of Object.keys(files)) {
       const sheet = /^(xl\/worksheets\/)([^/]+)\.bin$/i.exec(path);
+      const table = /^(xl\/tables\/[^/]+)\.bin$/i.exec(path);
       const relations = /^(xl\/(?:worksheets\/)?_rels\/[^/]+)\.bin\.rels$/i.exec(path);
       if (sheet && !/^binaryIndex/i.test(sheet[2]))
         put(`${sheet[1]}${sheet[2]}.xml`, readSheet(read(path), { ...workbook, fonts: styles.fonts, texts }));
-      else if (relations) put(`${relations[1]}.xml.rels`, textOf(read(path)).replace(/(worksheets\/[^"/]+)\.bin"/gi, '$1.xml"'));
+      else if (table) put(`${table[1]}.xml`, readTable(read(path)));
+      else if (relations) put(`${relations[1]}.xml.rels`, textOf(read(path)).replace(/((?:worksheets|tables)\/[^"/]+)\.bin"/gi, '$1.xml"'));
     }
   }
 

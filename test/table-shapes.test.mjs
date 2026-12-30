@@ -31,13 +31,17 @@ test("built-in table styles color the header, the bands, and the totals", () => 
   const look = TableStyles.builtIn("TableStyleMedium2", []);
   const table = { r1: 0, c1: 0, r2: 4, c2: 1, header: 1, totals: 1, rowStripes: true, look };
   const at = (r, c) => TableStyles.at(table, r, c);
-  assert.deepEqual([at(0, 0).backgroundColor, at(0, 0).color], ["#4472C4", "#FFFFFF"]);
-  assert.equal(at(1, 0).backgroundColor, "#dae3f3");
+  assert.deepEqual([at(0, 0).backgroundColor, at(0, 0).color], ["#4472c4", "#ffffff"]);
+  assert.equal(at(1, 0).backgroundColor, "#d9e1f2");
   assert.equal(at(2, 0).backgroundColor, undefined);
   assert.match(at(4, 1).borderTop, /double/);
   assert.equal(at(5, 0), null);
+  // Hidden rows do not count for the stripes.
+  const skipped = TableStyles.skippedRows(table, (r) => r === 2);
+  assert.deepEqual([1, 2, 3].map((r) => TableStyles.at(table, r, 0, skipped).backgroundColor), ["#d9e1f2", undefined, undefined]);
+  assert.equal(TableStyles.skippedRows(table, () => false), null);
   // A cell keeps its own color, but not the one that every cell has.
-  assert.equal(TableStyles.under({ color: "#111111" }, { color: "#111111" }, at(0, 0)).color, "#FFFFFF");
+  assert.equal(TableStyles.under({ color: "#111111" }, { color: "#111111" }, at(0, 0)).color, "#ffffff");
   assert.equal(TableStyles.under({ color: "#ff0000" }, { color: "#111111" }, at(0, 0)).color, "#ff0000");
   for (const [family, count] of [["Light", 21], ["Medium", 28], ["Dark", 11]]) {
     for (let number = 1; number <= count; number += 1) {
@@ -96,7 +100,7 @@ test("sparklines are read and drawn", () => {
 test("shapes are drawn in their form and color, and nothing else gets into the drawing", () => {
   for (const kind of ["rect", "roundRect", "ellipse", "triangle", "hexagon", "upArrow", "leftRightArrow", "bentConnector3", "flowChartDecision"]) {
     const drawn = ShapeView.svg({ kind, fill: "#ff0000", line: "#0000ff", width: 2 }, 80, 40);
-    assert.match(drawn, /<(rect|ellipse|path)/);
+    assert.match(drawn, /<path d="M/);
     assert.ok(!/NaN|undefined/.test(drawn), kind);
   }
   assert.equal(ShapeView.svg({ kind: "unknownShape" }, 10, 10), "");
@@ -113,12 +117,69 @@ test("shapes are drawn in their form and color, and nothing else gets into the d
     "xl/drawings/drawing1.xml": `<xdr:wsDr xmlns:xdr="${X}" xmlns:a="${A}">
       ${shape(`<xdr:spPr><a:xfrm rot="5400000"/><a:prstGeom prst="ellipse"/><a:solidFill><a:schemeClr val="accent1"><a:lumMod val="50000"/></a:schemeClr></a:solidFill><a:ln><a:noFill/></a:ln></xdr:spPr>`)}
       ${shape(`<xdr:spPr><a:prstGeom prst="rect"/></xdr:spPr><xdr:style><a:lnRef idx="0"/><a:fillRef idx="1"><a:schemeClr val="accent1"/></a:fillRef><a:fontRef idx="minor"><a:schemeClr val="lt1"/></a:fontRef></xdr:style><xdr:txBody><a:bodyPr anchor="ctr"/><a:p><a:r><a:t>Go</a:t></a:r></a:p></xdr:txBody>`)}
-      ${shape(`<xdr:spPr><a:prstGeom prst="cloud"/></xdr:spPr>`)}</xdr:wsDr>`,
+      ${shape(`<xdr:spPr><a:prstGeom prst="nothingKnown"/></xdr:spPr>`)}</xdr:wsDr>`,
   });
   const [sheet] = data(CellObjects.extract(book).sheets);
   const [oval, box] = sheet.stacked;
   assert.deepEqual([oval.type, oval.turn, oval.covers, oval.shape.kind, oval.shape.line], ["shape", 90, true, "ellipse", ""]);
-  assert.match(oval.shape.fill, /^#2[0-2]3[7-9]6[3-5]$/);
+  assert.match(oval.shape.fill, /^#(1f|2[0-2])3[7-9]6[3-5]$/);
   assert.deepEqual([box.type, box.shape.fill, box.runs[0].color, box.middle], ["text", "#4472c4", "#ffffff", true]);
   assert.equal(sheet.plainShapes, 1);
+});
+
+test("every preset shape and every number of XLS files can be drawn", () => {
+  const kinds = Object.keys(require("../docs/shape-presets.js"));
+  assert.equal(kinds.length, 187);
+  for (const kind of kinds) {
+    for (const [w, h] of [[80, 40], [3, 90], [0, 0]]) {
+      const drawn = ShapeView.svg({ kind, fill: "#ff0000", line: "#0000ff", width: 1 }, w, h);
+      assert.ok(drawn.includes('<path d="M') && !/NaN|undefined|Infinity/.test(drawn), `${kind} ${w}x${h}`);
+    }
+  }
+  for (const [number, kind] of Object.entries(ShapeView.NUMBERS)) assert.ok(kinds.includes(kind), `${number} ${kind}`);
+});
+
+test("adjusted numbers, freeforms, gradients, and arrowheads of XLSX files are drawn", () => {
+  const A = "http://schemas.openxmlformats.org/drawingml/2006/main";
+  const X = "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing";
+  const place = "<xdr:from><xdr:col>1</xdr:col><xdr:row>1</xdr:row></xdr:from><xdr:to><xdr:col>3</xdr:col><xdr:row>4</xdr:row></xdr:to>";
+  const shape = (inside) => `<xdr:twoCellAnchor>${place}<xdr:sp><xdr:spPr>${inside}</xdr:spPr></xdr:sp></xdr:twoCellAnchor>`;
+  const copy = (name, inside) => `<mc:${name}><xdr:sp><xdr:spPr>${inside}</xdr:spPr></xdr:sp></mc:${name}>`;
+  const red = '<a:solidFill><a:srgbClr val="FF0000"/></a:solidFill>';
+  const book = workbook('<sheetData/><drawing r:id="d1"/>', {
+    "xl/worksheets/_rels/sheet1.xml.rels": `<Relationships ${RELS}><Relationship Id="d1" Type="${DOC}/drawing" Target="../drawings/drawing1.xml"/></Relationships>`,
+    "xl/drawings/drawing1.xml": `<xdr:wsDr xmlns:xdr="${X}" xmlns:a="${A}" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">
+      ${shape(`<a:prstGeom prst="rightArrow"><a:avLst><a:gd name="adj1" fmla="val 100000"/><a:gd name="adj2" fmla="val 25000"/></a:avLst></a:prstGeom>${red}`)}
+      ${shape(`<a:custGeom><a:gdLst><a:gd name="mid" fmla="*/ w 1 2"/></a:gdLst><a:pathLst><a:path><a:moveTo><a:pt x="mid" y="0"/></a:moveTo><a:lnTo><a:pt x="w" y="h"/></a:lnTo><a:lnTo><a:pt x="0" y="h"/></a:lnTo><a:close/></a:path></a:pathLst></a:custGeom>
+        <a:gradFill><a:gsLst><a:gs pos="100000"><a:srgbClr val="0000FF"/></a:gs><a:gs pos="0"><a:srgbClr val="00FF00"/></a:gs></a:gsLst><a:lin ang="5400000"/></a:gradFill>`)}
+      ${shape('<a:prstGeom prst="line"/><a:ln w="19050"><a:solidFill><a:srgbClr val="112233"/></a:solidFill><a:headEnd type="none"/><a:tailEnd type="triangle" w="lg" len="sm"/></a:ln>')}
+      <xdr:twoCellAnchor>${place}<mc:AlternateContent>${copy("Choice", `<a:prstGeom prst="star5"/>${red}`)}${copy("Fallback", `<a:prstGeom prst="rect"/>${red}`)}</mc:AlternateContent></xdr:twoCellAnchor></xdr:wsDr>`,
+  });
+  const shapes = data(CellObjects.extract(book).sheets)[0].stacked.map((item) => item.shape);
+  assert.deepEqual(shapes.map((look) => look.kind), ["rightArrow", "", "line", "star5"]);
+  const [arrow, free, line] = shapes.map((look) => ShapeView.svg(look, 100, 40));
+  assert.ok(arrow.includes('d="M0 0L90 0L90 0L100 20L90 40L90 40L0 40Z"'), arrow);
+  assert.ok(free.includes('d="M50 0L100 40L0 40Z"'), free);
+  assert.match(free, /x1="50" y1="0" x2="50" y2="40"><stop offset="0" stop-color="#00FF00"/i);
+  assert.match(free, /fill="url\(#shape-\d+-fill\)"/);
+  assert.match(line, /marker-end="url/);
+  assert.ok(!line.includes("marker-start"));
+});
+
+test("colors are made lighter and darker as Excel does", () => {
+  const { tinted } = require("../docs/legacy-styles.js");
+  const known = { "#4472c4": { 0.7999: "#d9e1f2", 0.5999: "#b4c6e7", 0.3999: "#8ea9db", "-0.2499": "#305496", "-0.4999": "#203764" } };
+  for (const [base, tints] of Object.entries(known)) {
+    for (const [tint, expected] of Object.entries(tints)) assert.equal(tinted(base, Number(tint)), expected, `${base} ${tint}`);
+  }
+});
+
+test("sparklines mark their points, share limits, and run backwards", () => {
+  const marks = { high: "#00ff00", negative: "#ff0000", first: "#0000ff" };
+  const inks = (look) => ChartView.sparkline({ kind: "column", color: "#111111", marks, ...look }, [1, -2, 5, 3]).match(/fill="[^"]+"/g).map((text) => text.slice(6, -1));
+  assert.deepEqual(inks({}), ["#0000ff", "#ff0000", "#00ff00", "#111111"]);
+  assert.deepEqual(inks({ backwards: true }), ["#111111", "#00ff00", "#ff0000", "#0000ff"]);
+  assert.equal(ChartView.sparkline({ kind: "line", empty: "span" }, [1, null, 2]).match(/M/g).length, 1);
+  const tall = (look) => Number(/height="([\d.]+)"/.exec(ChartView.sparkline({ kind: "column", ...look }, [5]))[1]);
+  assert.ok(tall({ low: 0, high: 10 }) < tall({}) * 0.6);
 });

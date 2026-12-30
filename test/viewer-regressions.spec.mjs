@@ -232,7 +232,7 @@ test("shapes, a table style, and a sparkline of an XLSX file are drawn", async (
   const cell = (r, c) => page.locator(`.grid-cell[data-row="${r}"][data-col="${c}"]`);
   await expect(cell(0, 1)).toHaveCSS("color", "rgb(255, 255, 255)");
   await expect(cell(2, 1)).not.toHaveCSS("color", "rgb(255, 255, 255)");
-  await expect(page.locator(".grid-object ellipse")).toBeVisible();
+  await expect(page.locator(".grid-object path")).toBeVisible();
   await expect(page.locator(".grid-object g")).toHaveAttribute("fill", "#ff8800");
   await expect(cell(1, 2).locator("svg rect")).toHaveCount(2);
   // The small chart stays inside its cell.

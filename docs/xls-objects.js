@@ -73,11 +73,24 @@
     return pictures;
   }
 
+  // The points and the steps of a freeform.
+  const LISTS = new Set([0x145, 0x146]);
+
   function readProperties(view, start, end, count) {
     const values = new Map();
     for (let index = 0; index < count && start + (index + 1) * 6 <= end; index += 1) {
       const at = start + index * 6;
       values.set(view.getUint16(at, true) & 0x3fff, view.getUint32(at + 2, true));
+    }
+    // Longer values stand after the table, one after the other.
+    let from = start + count * 6;
+    for (let index = 0; index < count && from < end; index += 1) {
+      const at = start + index * 6;
+      if (!(view.getUint16(at, true) & 0x8000)) continue;
+      const size = view.getUint32(at + 2, true);
+      const id = view.getUint16(at, true) & 0x3fff;
+      if (LISTS.has(id) && from + size <= end) values.set(`list ${id}`, new DataView(view.buffer, view.byteOffset + from, size));
+      from += size;
     }
     return values;
   }
@@ -143,26 +156,105 @@
     return [top, bottom, left, right].some((part) => Math.abs(part) > 0.0005) ? { top, bottom, left, right } : null;
   }
 
+  /** The path of a freeform, in the form that shape-view.js takes, or null. */
+  function pathOf(properties) {
+    const points = properties.get(`list ${0x145}`);
+    if (!points || points.byteLength < 6) return null;
+    const step = points.getUint16(4, true);
+    const short = step === 4 || step === 0xfff0;
+    const size = short ? 4 : 8;
+    if (!short && step !== 8) return null;
+    const values = [];
+    for (let at = 6; at + size <= points.byteLength; at += size) {
+      const point = short ? [points.getInt16(at, true), points.getInt16(at + 2, true)] : [points.getInt32(at, true), points.getInt32(at + 4, true)];
+      // Such a number stands for the result of a formula.
+      if (!short && point.some((value) => value < -0x7ffff000)) return null;
+      values.push(point);
+    }
+    const [left, top] = [0x140, 0x141].map((id) => (properties.get(id) || 0) | 0);
+    const [right, bottom] = [0x142, 0x143].map((id) => (properties.get(id) ?? 21600) | 0);
+    const commands = [];
+    let next = 0;
+    const take = (letter, count) => {
+      const found = values.slice(next, next + count);
+      next += count;
+      if (found.length === count) commands.push([letter, ...found.flat()]);
+    };
+    const steps = properties.get(`list ${0x146}`);
+    if (steps && steps.byteLength >= 6) {
+      for (let at = 6; at + 2 <= steps.byteLength; at += 2) {
+        const word = steps.getUint16(at, true);
+        const [kind, count] = [word >>> 13, word & 0x1fff];
+        if (kind === 0) for (let index = 0; index < Math.max(1, count); index += 1) take("L", 1);
+        else if (kind === 1) for (let index = 0; index < Math.max(1, count); index += 1) take("C", 3);
+        else if (kind === 2) take("M", 1);
+        else if (kind === 3) commands.push(["Z"]);
+        // Curves such as parts of an ellipse would leave the path in the wrong place. Lines and marks for editing do not.
+        else if (kind === 5 && ((word >>> 8) & 31) >= 1 && ((word >>> 8) & 31) <= 9) return null;
+      }
+    } else {
+      const form = properties.get(0x144) ?? 1;
+      take("M", 1);
+      while (next < values.length) take(form === 2 || form === 3 ? "C" : "L", form === 2 || form === 3 ? 3 : 1);
+      if (form === 1 || form === 3) commands.push(["Z"]);
+    }
+    const [w, h] = [right - left, bottom - top];
+    return commands.length > 1 && w > 0 && h > 0 ? { paths: [{ x: left, y: top, w, h, fill: "norm", stroke: true, commands }] } : null;
+  }
+
+  const ENDS = [null, "triangle", "stealth", "diamond", "oval", "arrow"];
+
   /** How a shape looks, for shape-view.js, or null when its form is not known. */
   function lookOf({ kind, flipH, flipV, properties }, { colorOf = () => null }) {
-    if (!kind) return null;
+    const path = pathOf(properties);
+    if (!kind && !path) return null;
+    const rgb = (value) => `#${value.map((part) => Math.round(part).toString(16).padStart(2, "0")).join("")}`;
     const color = (id, usual) => {
       if (!properties.has(id)) return usual;
       const value = properties.get(id);
       if (value >>> 24 === 8) return colorOf(value & 0xffff) || usual;
-      return value >>> 24 & 0x10 ? usual : `#${[0, 8, 16].map((shift) => ((value >>> shift) & 255).toString(16).padStart(2, "0")).join("")}`;
+      if (!(value >>> 24 & 0x10)) return rgb([0, 8, 16].map((shift) => (value >>> shift) & 255));
+      // The color of the fill or the line, made darker or lighter.
+      const source = { 0xf0: 0x181, 0xf1: 0x1c0, 0xf2: 0x1c0, 0xf3: 0x181 }[value & 255];
+      if (!source || source === id) return usual;
+      const [operation, amount] = [(value >>> 8) & 15, (value >>> 16) & 255];
+      const base = color(source, usual);
+      const parts = [1, 3, 5].map((at) => parseInt(base.slice(at, at + 2), 16));
+      if (operation === 1) return rgb(parts.map((part) => (part * amount) / 255));
+      return operation === 2 ? rgb(parts.map((part) => 255 - ((255 - part) * amount) / 255)) : base;
     };
     // A switch counts only when the bit that says so is set as well.
     const off = (id, bit) => {
       const flags = properties.get(id) || 0;
       return Boolean(flags & (bit << 16)) && !(flags & bit);
     };
+    const filling = properties.get(0x180) || 0;
+    const [front, back] = [color(0x181, "#ffffff"), color(0x183, "#ffffff")];
+    let gradient = null;
+    if (filling >= 4 && filling <= 8) {
+      const focus = ((properties.get(0x18c) || 0) | 0) / 100;
+      const angle = ((properties.get(0x18b) || 0) | 0) / 65536;
+      const radial = filling === 5 || filling === 6;
+      const at = (first, second) => [{ at: 0, color: first }, { at: 1, color: second }];
+      const stops = Math.abs(focus) >= 0.75 ? at(back, front) : Math.abs(focus) <= 0.25 ? at(front, back)
+        : [{ at: 0, color: focus > 0 ? front : back }, { at: 0.5, color: focus > 0 ? back : front }, { at: 1, color: focus > 0 ? front : back }];
+      // The first color starts at the bottom, or at the edges of a gradient around the middle.
+      gradient = radial ? { radial, stops: stops.map((stop) => ({ ...stop, at: 1 - stop.at })).reverse() } : { stops, angle: 270 - angle };
+    }
+    const end = (type, w, len) => {
+      const name = ENDS[properties.get(type) || 0];
+      return name ? { type: name, w: [2, 3, 5][properties.get(w) ?? 1] || 3, len: [2, 3, 5][properties.get(len) ?? 1] || 3 } : null;
+    };
+    const [start, finish] = [end(0x1d0, 0x1d2, 0x1d3), end(0x1d1, 0x1d4, 0x1d5)];
+    const old = Array.from({ length: 8 }, (_, index) => (properties.has(0x147 + index) ? properties.get(0x147 + index) | 0 : null));
+    while (old.length && old.at(-1) == null) old.pop();
     return {
-      kind, flipH, flipV, // Patterns and pictures are drawn as the color behind them.
-      fill: off(0x1bf, 0x10) ? "" : [1, 2, 3].includes(properties.get(0x180)) ? color(0x183, "#ffffff") : color(0x181, "#ffffff"),
-      dashed: (properties.get(0x1ce) || 0) > 0, 
-      opacity: properties.has(0x182) ? properties.get(0x182) / 65536 : 1,
+      kind, ...(path ? { path } : { old }), flipH, flipV,
+      // Patterns and pictures are drawn as the color behind them.
+      fill: off(0x1bf, 0x10) ? "" : [1, 2, 3].includes(filling) ? back : front, ...(gradient ? { gradient } : {}),
+      opacity: properties.has(0x182) ? properties.get(0x182) / 65536 : 1, dashed: (properties.get(0x1ce) || 0) > 0,
       line: off(0x1ff, 0x8) ? "" : color(0x1c0, "#000000"), width: (properties.get(0x1cb) ?? 9525) / 9525,
+      ...(start ? { start } : {}), ...(finish ? { end: finish } : {}),
     };
   }
 

@@ -50,15 +50,42 @@
   // The colors of the Office theme, which a file of Excel 2007 and later names by number.
   const THEME = "ffffff 000000 eeece1 1f497d 4f81bd c0504d 9bbb59 8064a2 4bacc6 f79646 0000ff 800080".split(" ").map((value) => `#${value}`);
 
+  /**
+   * A color such as "#4472c4" made lighter (above 0) or darker (below 0). Excel goes through hue,
+   * lightness, and saturation as Windows counts them, in whole numbers up to 240.
+   */
+  function tinted(color, tint) {
+    if (!tint) return color;
+    const parts = [1, 3, 5].map((start) => parseInt(color.slice(start, start + 2), 16));
+    const [low, high] = [Math.min(...parts), Math.max(...parts)];
+    const [sum, span] = [high + low, high - low];
+    const light = Math.floor((sum * 240 + 255) / 510);
+    let [hue, strength] = [160, 0];
+    if (span) {
+      strength = light <= 120 ? Math.floor((span * 240 + sum / 2) / sum) : Math.floor((span * 240 + (510 - sum) / 2) / (510 - sum));
+      const [red, green, blue] = parts.map((part) => Math.floor(((high - part) * 40 + span / 2) / span));
+      hue = parts[0] === high ? blue - green : parts[1] === high ? 80 + red - blue : 160 + green - red;
+      hue = (hue + 240) % 240;
+    }
+    const whole = (value) => Math.floor(value + 0.000001);
+    const target = Math.max(0, Math.min(240, tint < 0 ? whole(light * (1 + tint)) : whole(light * (1 - tint)) + 240 - whole(240 * (1 - tint))));
+    if (!span) return hex(...parts.map(() => Math.floor((target * 255 + 120) / 240)));
+    const top = target <= 120 ? Math.floor((target * (240 + strength) + 120) / 240) : target + strength - Math.floor((target * strength + 120) / 240);
+    const bottom = 2 * target - top;
+    const part = (at) => {
+      const place = (at + 240) % 240;
+      if (place < 40) return bottom + Math.floor(((top - bottom) * place + 20) / 40);
+      if (place < 120) return top;
+      return place < 160 ? bottom + Math.floor(((top - bottom) * (160 - place) + 20) / 40) : bottom;
+    };
+    return hex(...[hue + 80, hue, hue - 80].map((at) => Math.max(0, Math.min(255, Math.floor((part(at) * 255 + 120) / 240)))));
+  }
+
   /** A color that is stored as a number in a palette (1), as red, green, and blue (2), or by its place in the theme (3). */
   function exactColor(type, value, tint, colorOf) {
     if (type === 1) return colorOf(value);
     const base = type === 2 ? hex(value & 255, (value >>> 8) & 255, (value >>> 16) & 255) : type === 3 ? THEME[value] : null;
-    if (!base || !tint) return base || null;
-    return hex(...[1, 3, 5].map((start) => {
-      const part = parseInt(base.slice(start, start + 2), 16);
-      return Math.max(0, Math.min(255, Math.round(tint < 0 ? part * (1 + tint) : part + (255 - part) * tint)));
-    }));
+    return base ? tinted(base, tint) : null;
   }
 
   // Records that start with a row, a column, and the format of one cell.
@@ -372,6 +399,7 @@
     const fonts = new Map();
     // Conditional formats of LibreOffice use the name that people see.
     const shown = new Map();
+    const drawn = new Map();
     for (const doc of [shared, content]) {
       for (const group of kids(doc?.documentElement)) {
         if (group.localName === "font-face-decls") {
@@ -379,6 +407,7 @@
         } else if (["styles", "automatic-styles"].includes(group.localName)) {
           for (const node of kids(group)) {
             const family = node.getAttribute("style:family");
+            if (node.localName === "gradient" || node.localName === "marker") drawn.set(`${node.localName} ${node.getAttribute("draw:name")}`, node);
             if (node.localName === "default-style") defaults.set(family, node);
             else if (node.localName === "style") {
               nodes.set(`${family} ${node.getAttribute("style:name")}`, node);
@@ -416,6 +445,8 @@
         return style;
       },
       maps: (name) => chainOf("table-cell", name).flatMap((node) => kids(node).filter((child) => child.localName === "map")),
+      /** A gradient or the end of a line by its name. */
+      drawn: (kind, name) => drawn.get(`${kind} ${name}`) || null,
       property(family, name, property) {
         for (const node of chainOf(family, name).reverse())
           for (const part of kids(node)) if (part.getAttribute(property)) return part.getAttribute(property);
@@ -493,5 +524,5 @@
     });
   }
 
-  return { biffStyles, odsStyles, odsStyleBook, exactColor, pattern, LINES };
+  return { biffStyles, odsStyles, odsStyleBook, exactColor, tinted, pattern, LINES };
 });

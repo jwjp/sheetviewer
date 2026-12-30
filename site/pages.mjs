@@ -69,7 +69,7 @@ export const pages = [
       heading: "Open old Excel files (XLS)",
       intro: "XLS is the format Excel used until 2003. Old records and exports from business systems still use it.",
       can: ["Read values and formulas, and calculate them again", "See fonts, colors, borders, conditional formatting, notes, hidden rows and frozen panes", "Look at pictures, text boxes and charts", "Open files protected with a password, if you know it, also with the older methods", "Search all sheets, copy cells, and export a sheet as CSV"],
-      know: ["Shapes without text are not shown, and charts are drawn in a simple form.", LIMIT.en],
+      know: ["Shapes and charts are drawn in a simple form.", LIMIT.en],
     },
     ko: {
       title: "XLS 뷰어: 구형 엑셀 파일 온라인으로 열기 | 시트뷰",
@@ -77,7 +77,7 @@ export const pages = [
       heading: "구형 엑셀 파일(XLS) 열기",
       intro: "XLS는 엑셀 2003까지 쓰던 형식입니다. 예전 자료나 업무 시스템에서 내려받은 파일에 아직 많이 쓰입니다.",
       can: ["값과 수식을 읽고 다시 계산하기", "글꼴, 색, 테두리, 조건부 서식, 메모, 숨긴 행, 틀 고정 보기", "그림, 글상자, 차트 보기", "암호를 알면 예전 방식으로 보호한 파일도 열기", "모든 시트에서 찾기, 셀 복사, CSV로 내보내기"],
-      know: ["글자가 없는 도형은 표시하지 않고, 차트는 단순한 모양으로 그립니다.", LIMIT.ko],
+      know: ["도형과 차트는 단순한 모양으로 그립니다.", LIMIT.ko],
     },
   },
   {
@@ -107,7 +107,7 @@ export const pages = [
       heading: "Open OpenDocument spreadsheets (ODS)",
       intro: "ODS is the spreadsheet format of LibreOffice and OpenOffice. You can read it here without installing either of them.",
       can: ["Read values and formulas, and calculate them again", "See fonts, colors, borders, conditional formatting, notes, hidden rows and frozen panes", "Look at pictures, text boxes and charts", "Open files protected with a password, if you know it", "Search all sheets, copy cells, and export a sheet as CSV"],
-      know: ["Shapes without text are not shown, and charts are drawn in a simple form.", LIMIT.en],
+      know: ["Shapes and charts are drawn in a simple form.", LIMIT.en],
     },
     ko: {
       title: "ODS 뷰어: OpenDocument 스프레드시트 온라인으로 열기 | 시트뷰",
@@ -115,7 +115,7 @@ export const pages = [
       heading: "OpenDocument 스프레드시트(ODS) 열기",
       intro: "ODS는 LibreOffice와 OpenOffice의 스프레드시트 형식입니다. 두 프로그램을 설치하지 않아도 읽을 수 있습니다.",
       can: ["값과 수식을 읽고 다시 계산하기", "글꼴, 색, 테두리, 조건부 서식, 메모, 숨긴 행, 틀 고정 보기", "그림, 글상자, 차트 보기", "암호를 알면 암호가 걸린 파일도 열기", "모든 시트에서 찾기, 셀 복사, CSV로 내보내기"],
-      know: ["글자가 없는 도형은 표시하지 않고, 차트는 단순한 모양으로 그립니다.", LIMIT.ko],
+      know: ["도형과 차트는 단순한 모양으로 그립니다.", LIMIT.ko],
     },
   },
   {

@@ -2,10 +2,11 @@
 // cell-rules.js and cell-objects.js take. It reads XML, so it runs in the page and not in the worker.
 // Loaded as a classic script in the browser and as CommonJS from node:test.
 (function (root, factory) {
-  const api = factory();
-  if (typeof module === "object" && module.exports) module.exports = api;
+  const node = typeof module === "object" && module.exports;
+  const api = factory(node ? require("./shape-view.js") : root.ShapeView);
+  if (node) module.exports = api;
   else root.OdsParts = api;
-})(typeof globalThis !== "undefined" ? globalThis : this, function () {
+})(typeof globalThis !== "undefined" ? globalThis : this, function (ShapeView) {
   "use strict";
 
   const EMU_PER_POINT = 12700;
@@ -296,6 +297,33 @@
 
   const SHAPES = new Set(["custom-shape", "rect", "ellipse", "circle", "caption", "line", "polyline", "polygon", "path", "connector", "regular-polygon", "measure"]);
 
+  const KINDS = {
+    rectangle: "rect", "round-rectangle": "roundRect", "isosceles-triangle": "triangle", "right-triangle": "rtTriangle", cross: "plus",
+    "right-arrow": "rightArrow", "left-arrow": "leftArrow", "up-arrow": "upArrow", "down-arrow": "downArrow", "left-right-arrow": "leftRightArrow",
+    "pentagon-right": "homePlate", "flowchart-process": "rect", "flowchart-decision": "diamond", "flowchart-terminator": "roundRect",
+    "flowchart-data": "parallelogram", "rectangular-callout": "rect", "round-rectangular-callout": "roundRect", "round-callout": "ellipse", circle: "ellipse",
+  };
+
+  /** How a shape looks, for shape-view.js, or null when its form is not known. */
+  function lookOf(shape, property) {
+    const [geometry] = named(shape, "enhanced-geometry");
+    const type = geometry?.getAttribute("draw:type") || "";
+    const [, number] = /^mso-spt(\d+)$/.exec(type) || [];
+    const plain = { frame: "rect", rect: "rect", ellipse: "ellipse", circle: "ellipse", caption: "rect", line: "line" }[shape.localName];
+    const kind = plain || (number ? ShapeView.NUMBERS[number] : KINDS[type] || type.replace(/^ooxml-/, "")) || "";
+    if (!ShapeView.known(kind) || shape.getAttribute("draw:transform")) return null;
+    const get = (name) => property("graphic", shape.getAttribute("draw:style-name"), name);
+    const own = shape.localName === "frame" ? "none" : "solid";
+    const flag = (name) => geometry?.getAttribute(name) === "true";
+    const [x1, y1, x2, y2] = ["x1", "y1", "x2", "y2"].map((name) => emu(shape.getAttribute(`svg:${name}`)));
+    return {
+      kind, fill: (get("draw:fill") || own) === "solid" ? solid(get("draw:fill-color")) || (own === "solid" ? "#729fcf" : "") : "",
+      opacity: get("draw:opacity") ? parseFloat(get("draw:opacity")) / 100 : 1,
+      line: (get("draw:stroke") || own) === "none" ? "" : solid(get("svg:stroke-color")) || "#3465a4", width: emu(get("svg:stroke-width")) / 9525 || 1, dashed: get("draw:stroke") === "dash",
+      flipH: kind === "line" ? x2 < x1 : flag("draw:mirror-horizontal"), flipV: kind === "line" ? y2 < y1 : flag("draw:mirror-vertical"),
+    };
+  }
+
   function textRuns(shape, property) {
     const runs = [];
     const paragraphs = everyNamed(shape, "p");
@@ -374,6 +402,10 @@
         } : {}),
       };
       delete at.inCell;
+      if (kind === "line") {
+        const [x1, y1, x2, y2] = ["x1", "y1", "x2", "y2"].map((side) => emu(shape.getAttribute(`svg:${side}`)));
+        Object.assign(at, { colOff: Math.min(x1, x2), rowOff: Math.min(y1, y2), extCx: Math.abs(x2 - x1), extCy: Math.abs(y2 - y1) });
+      }
       const name = shape.getAttribute("draw:name") || "";
       const [object] = named(shape, "object");
       const source = object && files.get(`${pathOf(object)}/content.xml`);
@@ -382,8 +414,14 @@
       const written = textRuns(shape, property);
       if (chart) found.items.push({ type: "chart", name, ...at, chart });
       else if (image != null) found.items.push({ type: "image", name, ...at, picture: image });
-      else if (written) found.items.push({ type: "text", ...at, ...written });
-      else found.plain += 1;
+      else {
+        const look = lookOf(shape, property);
+        const middle = property("graphic", shape.getAttribute("draw:style-name"), "draw:textarea-vertical-align") === "middle";
+        const looks = { ...at, ...(look ? { shape: look } : {}) };
+        if (written) found.items.push({ type: "text", ...looks, ...written, ...(middle ? { middle } : {}) });
+        else if (look && !object && (look.fill || look.line)) found.items.push({ type: "shape", ...looks });
+        else found.plain += 1;
+      }
     }
 
     const sheets = tables.map((table) => {

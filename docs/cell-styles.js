@@ -5,7 +5,6 @@
   const REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
   const PKG_REL = "http://schemas.openxmlformats.org/package/2006/relationships";
   const DRAWING = "http://schemas.openxmlformats.org/drawingml/2006/main";
-  const decoder = new TextDecoder("utf-8");
   const themeOrder = ["lt1", "dk1", "lt2", "dk2", "accent1", "accent2", "accent3", "accent4", "accent5", "accent6", "hlink", "folHlink"];
   const indexedColors = [
     "000000", "FFFFFF", "FF0000", "00FF00", "0000FF", "FFFF00", "FF00FF", "00FFFF",
@@ -19,11 +18,7 @@
   ];
 
   function parse(files, path) {
-    const content = files[path]?.content;
-    if (!content) return null;
-    const source = typeof content === "string" ? content : decoder.decode(content);
-    const document = new DOMParser().parseFromString(source, "application/xml");
-    return document.getElementsByTagName("parsererror").length ? null : document;
+    return window.Ooxml.part(files, path);
   }
 
   function children(node, name) {
@@ -319,6 +314,65 @@
     };
   }
 
+  /** The table styles that the workbook brings along, by name. */
+  function ownTableStyles(root, theme) {
+    const differences = children(child(root, "dxfs"), "dxf");
+    return new Map(children(child(root, "tableStyles"), "tableStyle").map((node) => [node.getAttribute("name"),
+      Object.fromEntries(children(node, "tableStyleElement").flatMap((element) => {
+        const dxf = element.hasAttribute("dxfId") && differences[Number(element.getAttribute("dxfId"))];
+        if (!dxf) return [];
+        const between = (name) => {
+          const line = child(child(dxf, "border"), name);
+          if (!line?.getAttribute("style")) return "";
+          // Read as if it were a line at the top.
+          const holder = { children: [{ localName: "top", children: line.children, getAttribute: (key) => line.getAttribute(key) }] };
+          return borderStyle(holder, theme).borderTop || "";
+        };
+        return [[element.getAttribute("type"), {
+          style: differentialStyle(dxf, theme), across: between("horizontal"), down: between("vertical"), size: Number(element.getAttribute("size")) || 1,
+        }]];
+      }))]));
+  }
+
+  /** The tables of a sheet that have a look, for table-styles.js. */
+  function styledTables(context, path, xml) {
+    return tableDocuments(context.files, path, xml).flatMap((document) => {
+      const table = document.documentElement;
+      const info = child(table, "tableStyleInfo");
+      const range = filterRange(table.getAttribute("ref"));
+      const name = info?.getAttribute("name");
+      const look = name && (context.tableStyles.get(name) || window.TableStyles.builtIn(name, context.theme));
+      if (!look || !range) return [];
+      const headers = table.getAttribute("headerRowCount");
+      const marked = (key) => flagSet(info.getAttribute(key));
+      return [{
+        r1: range.s.r, c1: range.s.c, r2: range.e.r, c2: range.e.c, look,
+        header: headers === "" || headers == null ? 1 : Number(headers) || 0, totals: Number(table.getAttribute("totalsRowCount")) || 0,
+        firstColumn: marked("showFirstColumn"), lastColumn: marked("showLastColumn"),
+        rowStripes: marked("showRowStripes"), columnStripes: marked("showColumnStripes"),
+      }];
+    });
+  }
+
+  /** The small charts inside cells, by address. */
+  function readSparklines(xml, theme) {
+    const found = new Map();
+    for (const group of Array.from(xml.getElementsByTagName("*")).filter((node) => node.localName === "sparklineGroup")) {
+      const flag = (name) => flagSet(group.getAttribute(name));
+      const limit = (name) => (group.getAttribute(`${name}AxisType`) === "custom" ? Number(group.getAttribute(`manual${name === "min" ? "Min" : "Max"}`)) : null);
+      const look = {
+        kind: { column: "column", stacked: "stacked" }[group.getAttribute("type")] || "line",
+        color: color(child(group, "colorSeries"), theme), negative: flag("negative") ? color(child(group, "colorNegative"), theme) : null,
+        markers: flag("markers"), axis: flag("displayXAxis"), low: limit("min"), high: limit("max"),
+      };
+      for (const item of children(child(group, "sparklines"), "sparkline")) {
+        const [place, source] = ["sqref", "f"].map((name) => child(item, name)?.textContent.trim());
+        if (place && source) found.set(place.replace(/\$/g, ""), { ...look, source });
+      }
+    }
+    return found;
+  }
+
   function ColumnStyleIndex(ranges) {
     this.ranges = ranges;
   }
@@ -352,9 +406,9 @@
       return style;
     });
     const differentials = children(child(root, "dxfs"), "dxf").map((dxf) => differentialStyle(dxf, theme));
-    const sharedStringsXml = parse(files, "xl/sharedStrings.xml");
-    const sharedStrings = children(sharedStringsXml?.documentElement, "si")
-      .map((item) => richRuns(item, theme));
+    // Only text with more than one font is needed, and most files have none.
+    const sharedStrings = /<(?:\w+:)?r[\s>]/.test(window.Ooxml.textOf(files, "xl/sharedStrings.xml"))
+      ? children(parse(files, "xl/sharedStrings.xml")?.documentElement, "si").map((item) => richRuns(item, theme)) : [];
     const book = parse(files, "xl/workbook.xml");
     const rels = parse(files, "xl/_rels/workbook.xml.rels");
     const paths = new Map();
@@ -367,6 +421,7 @@
       files,
       styles,
       differentials,
+      tableStyles: ownTableStyles(root, theme),
       sharedStrings,
       paths,
       sheetNodes: book?.getElementsByTagNameNS(MAIN, "sheet") || [],
@@ -378,7 +433,7 @@
   function extractSheet(context, index) {
     if (context.legacy) {
       const { cells = new Map(), rows = new Map(), columns = [], runs = new Map(), rules = [] } = context.legacy[index] || {};
-      return { cells, rows, columns: new ColumnStyleIndex(columns), runs, rules };
+      return { cells, rows, columns: new ColumnStyleIndex(columns), runs, rules, tables: [], sparklines: new Map() };
     }
     const id = context.sheetNodes[index]?.getAttributeNS(REL, "id");
     const path = context.paths.get(id) || `xl/worksheets/sheet${index + 1}.xml`;
@@ -400,20 +455,17 @@
       if (!style || !Number.isFinite(first) || !Number.isFinite(last) || last < 0 || first > last) continue;
       columnRanges.push({ first: Math.max(0, first), last, style });
     }
-    for (const node of xml?.getElementsByTagNameNS(MAIN, "c") || []) {
-      const address = node.getAttribute("r");
-      const styleIndex = Number(node.getAttribute("s") || 0);
-      if (address && styleIndex > 0 && context.styles[styleIndex]) cells.set(address, context.styles[styleIndex]);
-      if (!address) continue;
-      if (node.getAttribute("t") === "s") {
-        const sharedIndex = Number(child(node, "v")?.textContent);
-        if (context.sharedStrings[sharedIndex]) runs.set(address, context.sharedStrings[sharedIndex]);
-      } else if (node.getAttribute("t") === "inlineStr") {
-        const inlineRuns = richRuns(child(node, "is"), context.theme);
+    if (xml) window.Ooxml.sheetCells(context.files, path, (address, styleIndex, type, value, node) => {
+      if (!address) return;
+      if (styleIndex > 0 && context.styles[styleIndex]) cells.set(address, context.styles[styleIndex]);
+      if (type === "s") {
+        if (context.sharedStrings[Number(value)]) runs.set(address, context.sharedStrings[Number(value)]);
+      } else if (type === "inlineStr") {
+        const inlineRuns = richRuns(child(node(), "is"), context.theme);
         if (inlineRuns) runs.set(address, inlineRuns);
       }
-    }
-    return { cells, rows, columns: new ColumnStyleIndex(columnRanges), runs, rules: readRules(xml, context) };
+    });
+    return { cells, rows, columns: new ColumnStyleIndex(columnRanges), runs, rules: readRules(xml, context), tables: xml ? styledTables(context, path, xml) : [], sparklines: xml ? readSparklines(xml, context.theme) : new Map() };
   }
 
   function extract(workbook) {
@@ -424,6 +476,8 @@
     const columnStyles = [];
     const richText = [];
     const conditionalRules = [];
+    const tables = [];
+    const sparklines = [];
     for (let index = 0; index < (workbook.SheetNames || []).length; index++) {
       const part = extractSheet(context, index);
       sheets.push(part.cells);
@@ -431,6 +485,8 @@
       columnStyles.push(part.columns);
       richText.push(part.runs);
       conditionalRules.push(part.rules);
+      tables.push(part.tables);
+      sparklines.push(part.sparklines);
     }
     return {
       sheets,
@@ -438,6 +494,8 @@
       columnStyles,
       richText,
       conditionalRules,
+      tables,
+      sparklines,
       defaultStyle: context.defaultStyle,
     };
   }

@@ -239,7 +239,7 @@
           sheets.set(offset, sheet);
           rules = kind === 0x0010 ? collect.rules?.(data, view, { ...named, colorOf }) : null;
           if (rules) sheet.rules = rules.rules;
-          objects = (kind === 0x0010 ? collect.objects : collect.chart)?.(data, view, { ...named, fontOf });
+          objects = (kind === 0x0010 ? collect.objects : collect.chart)?.(data, view, { ...named, fontOf, colorOf });
           if (objects) collected.push([sheet, objects]);
         }
       } else if (op === 0x000a) {

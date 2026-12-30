@@ -7,23 +7,13 @@
   const XDR = "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing";
   const DRAWING = "http://schemas.openxmlformats.org/drawingml/2006/main";
   const CHART = "http://schemas.openxmlformats.org/drawingml/2006/chart";
-  const decoder = new TextDecoder("utf-8");
   const IMAGE_TYPES = {
     png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", bmp: "image/bmp", svg: "image/svg+xml",
   };
   const MAX_CELLS = 1000;
 
-  function contents(files, name) {
-    const data = files[name]?.content;
-    if (!data) return null;
-    return typeof data === "string" ? data : decoder.decode(data);
-  }
-
   function xml(files, name) {
-    const source = contents(files, name);
-    if (!source) return null;
-    const document = new DOMParser().parseFromString(source, "application/xml");
-    return document.getElementsByTagName("parsererror").length ? null : document;
+    return window.Ooxml.part(files, name);
   }
 
   function resolve(base, target) {
@@ -396,7 +386,86 @@
     return left || right || top || bottom ? { crop: { left, right, top, bottom } } : {};
   }
 
-  function shapeRuns(shape) {
+  // ---- Shapes ----
+
+  const SCHEME = { tx1: "dk1", bg1: "lt1", tx2: "dk2", bg2: "lt2" };
+
+  function themeOf(files) {
+    const scheme = tags(xml(files, "xl/theme/theme1.xml"), DRAWING, "clrScheme")[0];
+    return (name) => {
+      const entry = child(scheme, SCHEME[name] || name);
+      return child(entry, "srgbClr")?.getAttribute("val") || child(entry, "sysClr")?.getAttribute("lastClr") || "";
+    };
+  }
+
+  /** Makes a color lighter or darker while it keeps its hue. */
+  function withLight(hex, factor, more) {
+    const [red, green, blue] = [0, 2, 4].map((at) => parseInt(hex.slice(at, at + 2), 16) / 255);
+    const [low, high] = [Math.min(red, green, blue), Math.max(red, green, blue)];
+    const light = (low + high) / 2;
+    const target = Math.max(0, Math.min(1, light * factor + more));
+    const strong = high === low ? 0 : (high - low) / (1 - Math.abs(2 * light - 1));
+    const reach = strong * (1 - Math.abs(2 * target - 1));
+    return [red, green, blue].map((part) => {
+      const place = high === low ? 0.5 : (part - low) / (high - low);
+      return Math.round(Math.max(0, Math.min(1, target + reach * (place - 0.5))) * 255).toString(16).padStart(2, "0");
+    }).join("");
+  }
+
+  /** The color inside a fill or a style reference, as { color, opacity }. */
+  function drawnColor(holder, theme) {
+    const node = Array.from(holder?.childNodes || []).find((item) => ["srgbClr", "schemeClr", "sysClr", "prstClr"].includes(local(item)));
+    if (!node) return { color: "", opacity: 1 };
+    const value = node.getAttribute(local(node) === "sysClr" ? "lastClr" : "val") || "";
+    let hex = local(node) === "schemeClr" ? theme(value) : local(node) === "prstClr" ? { black: "000000", white: "ffffff", red: "ff0000" }[value] || "" : value;
+    if (!/^[0-9a-f]{6}$/i.test(hex)) return { color: "", opacity: 1 };
+    const part = (name) => {
+      const found = child(node, name)?.getAttribute("val");
+      return found == null ? null : Number(found) / 100000;
+    };
+    if (part("lumMod") != null || part("lumOff") != null) hex = withLight(hex, part("lumMod") ?? 1, part("lumOff") ?? 0);
+    const mix = (goal, keep) => [0, 2, 4].map((at) => Math.round(parseInt(hex.slice(at, at + 2), 16) * keep + goal * (1 - keep)).toString(16).padStart(2, "0")).join("");
+    if (part("tint") != null) hex = mix(255, part("tint"));
+    if (part("shade") != null) hex = mix(0, part("shade"));
+    return { color: `#${hex.toLowerCase()}`, opacity: part("alpha") ?? 1 };
+  }
+
+  /** How a shape looks, for shape-view.js, or null when its form is not known. */
+  function shapeLook(shape, theme) {
+    const own = child(shape, "spPr");
+    const kind = child(own, "prstGeom")?.getAttribute("prst") || "";
+    if (!window.ShapeView.known(kind)) return null;
+    const style = child(shape, "style");
+    const outline = child(own, "ln");
+    const gradient = tags(child(own, "gradFill"), DRAWING, "gs")[0];
+    const usual = (name) => (Number(child(style, name)?.getAttribute("idx")) ? drawnColor(child(style, name), theme) : { color: "", opacity: 1 });
+    const fill = child(own, "noFill") || child(own, "blipFill") ? { color: "", opacity: 1 }
+      : child(own, "solidFill") ? drawnColor(child(own, "solidFill"), theme) : gradient ? drawnColor(gradient, theme) : usual("fillRef");
+    const line = child(outline, "noFill") ? "" : child(outline, "solidFill") ? drawnColor(child(outline, "solidFill"), theme).color : usual("lnRef").color;
+    const frame = child(own, "xfrm");
+    const flag = (name) => ["1", "true"].includes(frame?.getAttribute(name));
+    return {
+      kind, fill: fill.color, opacity: fill.opacity, line, width: (Number(outline?.getAttribute("w")) || 9525) / 9525, dashed: !["", "solid"].includes(child(outline, "prstDash")?.getAttribute("val") || ""),
+      flipH: flag("flipH"), flipV: flag("flipV"),
+    };
+  }
+
+  /** How far a shape or picture is turned, in degrees. */
+  function turnOf(shape) {
+    const turn = (Number(child(child(shape, "spPr"), "xfrm")?.getAttribute("rot")) || 0) / 60000;
+    return turn % 360 ? { turn: ((turn % 360) + 360) % 360 } : {};
+  }
+
+  /** Whether the text of a shape is in the middle. */
+  function textPlace(shape) {
+    return {
+      ...(tags(shape, DRAWING, "bodyPr")[0]?.getAttribute("anchor") === "ctr" ? { middle: true } : {}),
+      ...(tags(shape, DRAWING, "pPr")[0]?.getAttribute("algn") === "ctr" ? { center: true } : {}),
+    };
+  }
+
+  function shapeRuns(shape, theme) {
+    const usual = drawnColor(child(child(shape, "style"), "fontRef"), theme).color;
     const paragraphs = tags(shape, DRAWING, "p");
     const blocks = paragraphs.length ? paragraphs : [shape];
     const runs = [];
@@ -406,12 +475,12 @@
       const add = (text, props) => {
         if (!text) return;
         const size = Number(props?.getAttribute?.("sz"));
-        const color = props ? (tags(props, DRAWING, "srgbClr")[0]?.getAttribute("val") || "") : "";
+        const color = drawnColor(child(props, "solidFill"), theme).color || usual;
         runs.push({
           text,
           size: Number.isFinite(size) && size > 0 ? size / 100 : 0,
           bold: props?.getAttribute?.("b") === "1",
-          color: /^[0-9a-f]{6}$/i.test(color) ? `#${color}` : "",
+          color,
         });
       };
       if (pieces.length) {
@@ -437,6 +506,7 @@
       maxCol: -1,
     }));
     const bookPath = "xl/workbook.xml";
+    const theme = themeOf(files);
     const bookXml = xml(files, bookPath);
     const bookRels = relations(files, bookPath);
     const sheetNodes = bookXml?.getElementsByTagNameNS(MAIN, "sheet") || [];
@@ -453,7 +523,7 @@
         const drawingXml = xml(files, drawingPath);
         const drawingRels = relations(files, drawingPath);
         for (const anchor of Array.from(drawingXml?.documentElement?.childNodes || []).filter((node) => node.nodeType === 1)) {
-          const position = anchorPosition(anchor);
+          const position = { ...anchorPosition(anchor), ...(tags(anchor, XDR, "to").length && !tags(anchor, XDR, "grpSp").length ? { covers: true } : {}) };
           sheets[index].maxRow = Math.max(sheets[index].maxRow, position.row, position.toRow ?? -1);
           sheets[index].maxCol = Math.max(sheets[index].maxCol, position.col, position.toCol ?? -1);
           for (const picture of tags(anchor, XDR, "pic")) {
@@ -461,12 +531,15 @@
             const url = imageUrl(files, drawingRels.get(embed)?.path, urls, imageUrls);
             if (!url) continue;
             const name = picture.getElementsByTagNameNS(XDR, "cNvPr")[0]?.getAttribute("name") || "Image";
-            sheets[index].items.push({ type: "image", url, name, ...position, ...cropOf(picture), ...placeInGroup(picture) });
+            sheets[index].items.push({ type: "image", url, name, ...position, ...cropOf(picture), ...turnOf(picture), ...placeInGroup(picture) });
           }
-          for (const shape of tags(anchor, XDR, "sp")) {
-            const shaped = shapeRuns(shape);
-            if (shaped.text) sheets[index].items.push({ type: "text", ...shaped, ...position, ...placeInGroup(shape) });
-            else sheets[index].plainShapes++;
+          for (const shape of [...tags(anchor, XDR, "sp"), ...tags(anchor, XDR, "cxnSp")]) {
+            const shaped = shapeRuns(shape, theme);
+            const look = shapeLook(shape, theme);
+            const placed = { ...(look ? { shape: look } : {}), ...position, ...turnOf(shape), ...placeInGroup(shape) };
+            if (shaped.text) sheets[index].items.push({ type: "text", ...shaped, ...textPlace(shape), ...placed });
+            else if (!look) sheets[index].plainShapes++;
+            else if (look.fill || look.line) sheets[index].items.push({ type: "shape", ...placed });
           }
           for (const frame of tags(anchor, XDR, "graphicFrame")) {
             const chartId = frame.getElementsByTagNameNS(CHART, "chart")[0]?.getAttributeNS(REL, "id");
@@ -489,10 +562,12 @@
           sheets[index].maxCol = Math.max(sheets[index].maxCol, item.col, item.toCol ?? -1);
         }
       }
+      // What comes later in the file lies on top, but the list goes by place.
+      sheets[index].stacked = sheets[index].items.slice();
       sheets[index].items.sort((a, b) => a.row - b.row || a.col - b.col);
     }
     return { sheets, urls };
   }
 
-  window.CellObjects = { extract, chartSvg: window.ChartView.svg };
+  window.CellObjects = { extract, cellsOf, chartSvg: window.ChartView.svg };
 })();

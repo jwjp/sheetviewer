@@ -221,6 +221,7 @@
     const palette = PALETTE.slice();
     const sheets = new Map();
     let styles = null;
+    let usual = [];
     let sheet = null;
     let depth = 0;
     const named = biffNames(view);
@@ -241,12 +242,14 @@
         const style = styles[view.getUint16(at + 14, true)];
         if (style) readExact(view, at, length, style, colorOf);
       }
+      const base = JSON.stringify(styles[15]);
+      usual = styles.map((style, index) => index === 15 || JSON.stringify(style) === base);
     };
     let cells = 0;
     const put = (row, col, format) => {
       // Formats below 15 belong to named styles. The default, 15, only matters over a row or column.
       if (format < 15 || !styles[format] || cells >= MAX_CELLS) return;
-      if (format === 15 && !sheet.columns.length && !sheet.rows.size) return;
+      if (usual[format] && !sheet.columns.length && !sheet.rows.size) return;
       sheet.cells.set(columnName(col) + (row + 1), styles[format]);
       cells += 1;
     };

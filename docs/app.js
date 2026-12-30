@@ -776,17 +776,18 @@
 
   const placesBySheet = new WeakMap();
 
-  /** The rows and columns of the cells of a sheet, in the order of `cellKeys`. */
+  /** The cells of the sheet in the order of the file, with their addresses, rows, and columns. */
   function cellPlaces() {
     let places = placesBySheet.get(state.sheet);
-    if (!places || places.rows.length !== state.cellKeys.length) {
-      const [rows, cols] = [new Int32Array(state.cellKeys.length), new Int32Array(state.cellKeys.length)];
-      state.cellKeys.forEach((key, index) => {
+    if (!places) {
+      const keys = state.sheet["!text"] ? [] : Object.keys(state.sheet).filter((key) => key[0] !== "!");
+      const [rows, cols] = [new Int32Array(keys.length), new Int32Array(keys.length)];
+      keys.forEach((key, index) => {
         const { r, c } = XLSX.utils.decode_cell(key);
         rows[index] = r;
         cols[index] = c;
       });
-      places = { rows, cols };
+      places = { rows, cols, keys, cells: keys.map((key) => state.sheet[key]) };
       placesBySheet.set(state.sheet, places);
     }
     return places;
@@ -801,10 +802,10 @@
     const name = activeSheetName();
     const useCalc = state.calculate && !showFormulas() && state.calc;
     const cells = [];
-    const { rows, cols } = cellPlaces();
-    for (let index = 0; index < state.cellKeys.length; index += 1) {
+    const { rows, cols, cells: known } = cellPlaces();
+    for (let index = 0; index < known.length; index += 1) {
       const address = { r: rows[index], c: cols[index] };
-      const cell = state.sheet[state.cellKeys[index]];
+      const cell = known[index];
       let text = cellText(cell);
       let number = cell?.t === "n" && Number.isFinite(Number(cell.v)) ? Number(cell.v) : null;
       if (useCalc && cell?.f) {
@@ -831,6 +832,8 @@
     return new Promise((resolve) => setTimeout(resolve, 0));
   }
 
+  const unpackCells = (workbook) => window.CellPack.unpack(workbook, { remember: (sheet, places) => placesBySheet.set(sheet, places), pause: yieldToUi });
+
   function parseInWorker(input, options, kind) {
     return new Promise((resolve, reject) => {
       let worker;
@@ -851,6 +854,7 @@
         void (async () => {
           try {
             const workbook = await window.BinarySheet.read(input, options, kind);
+            await unpackCells(workbook);
             await window.BinarySheet.prepare(workbook, input, kind);
             finish(resolve, workbook);
           } catch (error) {
@@ -870,8 +874,10 @@
         else if (event.data?.error) finish(reject, new Error(event.data.error));
         else if (event.data?.workbook) {
           const { workbook } = event.data;
-          if (kind === "ods") void window.BinarySheet.prepare(workbook, input, kind).then(() => finish(resolve, workbook));
-          else finish(resolve, workbook);
+          clearTimeout(timer);
+          void unpackCells(workbook)
+            .then(() => (kind === "ods" ? window.BinarySheet.prepare(workbook, input, kind) : null))
+            .then(() => finish(resolve, workbook), (error) => finish(reject, error));
         }
         else parseHere();
       };
@@ -1344,22 +1350,22 @@
     state.threads = state.threadsBySheet[index] || new Map();
     state.pivots = state.pivotsBySheet[index] || [];
     const textGrid = state.sheet["!text"];
-    state.cellKeys = textGrid ? [] : Object.keys(state.sheet).filter((key) => key[0] !== "!");
+    const places = cellPlaces();
+    state.cellKeys = places.keys;
     state.valueCellCount = textGrid ? textGrid.storedValues : 0;
     state.filledCellCount = 0;
     state.statCells = [];
     let maxRow = textGrid ? textGrid.totalRows - 1 : -1,
       maxCol = textGrid ? textGrid.cols - 1 : -1;
-    const places = cellPlaces();
     if (!textGrid) for (let place = 0; place < state.cellKeys.length; place += 1) {
       const key = state.cellKeys[place];
       const address = { r: places.rows[place], c: places.cols[place] };
       maxRow = Math.max(maxRow, address.r);
       maxCol = Math.max(maxCol, address.c);
-      const text = cellText(state.sheet[key]);
-      if (text) state.valueCellCount++;
-      const formatting = formattingAt(key, address.r, address.c, state.sheet[key]);
-      if (cellFillColor(state.sheet[key]) || formatting?.backgroundColor ||
+      const cell = places.cells[place];
+      if (cellText(cell)) state.valueCellCount++;
+      const formatting = formattingAt(key, address.r, address.c, cell);
+      if (cellFillColor(cell) || formatting?.backgroundColor ||
           (formatting?.backgroundPattern && formatting.backgroundPattern !== "none") ||
           formatting?.backgroundBar)
         state.filledCellCount++;
@@ -1524,7 +1530,7 @@
     if (!measure) return;
     const widths = state.naturalColumnWidths;
     const keys = state.cellKeys;
-    const { rows, cols } = cellPlaces();
+    const { rows, cols, cells } = cellPlaces();
     let changed = false;
     for (let index = 0; index < keys.length; index++) {
       if (token !== state.measureToken) return;
@@ -1532,9 +1538,9 @@
       const [r, c] = [rows[index], cols[index]];
       if (r >= state.rowCount || c >= state.colCount || sourceRows[r]?.hpt > 0 || sourceRows[r]?.hpx > 0)
         continue;
-      const formatting = formattingAt(key, r, c, state.sheet[key]);
+      const formatting = formattingAt(key, r, c, cells[index]);
       if (formatting?.whiteSpace !== "pre-wrap") continue;
-      const value = cellText(state.sheet[key]);
+      const value = cellText(cells[index]);
       if (!value) continue;
       const size = formatting.fontSize?.endsWith("pt")
         ? parseFloat(formatting.fontSize) * 4 / 3 : parseFloat(formatting.fontSize) || 13;

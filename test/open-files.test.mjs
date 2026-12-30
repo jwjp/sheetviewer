@@ -29,6 +29,7 @@ async function openWorkbook(bytes, ext) {
     importScripts: () => {
       self.XLSX = XLSX;
       self.BinarySheet = require("../docs/binary-sheet.js");
+      self.CellPack = require("../docs/cell-pack.js");
     },
     postMessage: (message) => replies.push(message),
   };

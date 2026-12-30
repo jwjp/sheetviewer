@@ -284,10 +284,11 @@
       if (template !== 5) applyTemplate(rule, template, parameters, null);
     }
 
+    const readers = new Map([[0x1b0, start], [0x1b1, old], [0x879, (from) => start(from, true)], [0x87a, newer], [0x87b, extend]]);
     return {
       rules,
       add(op, at, length) {
-        const run = { 0x1b0: start, 0x1b1: old, 0x879: (from) => start(from, true), 0x87a: newer, 0x87b: extend }[op];
+        const run = readers.get(op);
         if (!run) return;
         try {
           if (op === 0x1b1 || op === 0x87a ? group : true) run(reader(view, at, length));

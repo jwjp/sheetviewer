@@ -6,6 +6,7 @@ import { DOMParser } from "@xmldom/xmldom";
 const require = createRequire(import.meta.url);
 const XLSX = require("../docs/vendor/xlsx.full.min.js");
 const OdsCells = require("../docs/ods-cells.js");
+const CellPack = require("../docs/cell-pack.js");
 const OdsParts = require("../docs/ods-parts.js");
 const ShapeView = require("../docs/shape-view.js");
 const { readLongOds } = require("../docs/binary-sheet.js");
@@ -43,6 +44,7 @@ test("cells of an ODS file that are read ahead equal those that SheetJS reads", 
   const options = { cellFormula: true, cellNF: true, cellDates: false };
   const ahead = await readLongOds(file, options, 0);
   assert.ok(ahead, "the quick way is taken");
+  await CellPack.unpack(ahead);
   const whole = XLSX.read(file, { ...options, type: "array" });
   assert.deepEqual(ahead.SheetNames, whole.SheetNames);
   const plain = (sheet) => JSON.parse(JSON.stringify(Object.fromEntries(Object.entries(sheet).sort(([a], [b]) => (a < b ? -1 : 1)))));
